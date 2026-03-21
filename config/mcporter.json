@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "codebase-memory-mcp": {
+      "command": "powershell",
+      "args": [
+        "-NoProfile",
+        "-Command",
+        "C:\\Users\\austi\\AppData\\Local\\codebase-memory-mcp\\codebase-memory-mcp.exe"
+      ]
+    }
+  }
+}
