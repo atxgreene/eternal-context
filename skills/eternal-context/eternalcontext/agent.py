@@ -18,7 +18,12 @@ from .memory.retriever import MemoryRetriever
 from .memory.sdi import SDIContextBuilder, SDIScore
 from .memory.store import MemoryStore
 from .models.base import BaseModel, Message, ModelResponse, ToolSchema
+from .emotional import EmotionalIntelligence
+from .goals import GoalTracker
 from .identity import IdentityManager
+from .memory.corrections import CorrectionLearner
+from .memory.knowledge_graph import KnowledgeGraph
+from .memory.tagger import AutoTagger
 from .router import ModelRouter
 from .safety import SafetyGuard, SafetyConfig, SafetyLevel
 from .traces import DecisionTracer
@@ -92,6 +97,13 @@ class MnemosyneAgent:
 
         # Skill auto-learning
         self.skill_learner = None  # SkillLearner
+
+        # Knowledge graph, emotional intelligence, goals, corrections, tagging
+        self.knowledge_graph: Optional[KnowledgeGraph] = None
+        self.emotional: Optional[EmotionalIntelligence] = None
+        self.goals: Optional[GoalTracker] = None
+        self.corrections: Optional[CorrectionLearner] = None
+        self.tagger: Optional[AutoTagger] = None
 
         # Phase 5: Transcendence subsystems
         self.predictor = None  # PredictiveRetriever
@@ -323,6 +335,25 @@ class MnemosyneAgent:
 
         await self.scheduler.start()
 
+        # Knowledge graph
+        self.knowledge_graph = KnowledgeGraph(self.store)
+        await self.knowledge_graph.initialize()
+
+        # Emotional intelligence
+        self.emotional = EmotionalIntelligence()
+
+        # Goal tracker
+        self.goals = GoalTracker(self.store)
+        await self.goals.initialize()
+
+        # Correction learner
+        self.corrections = CorrectionLearner(self.store, self.embeddings)
+        await self.corrections.initialize()
+
+        # Auto-tagger
+        self.tagger = AutoTagger(self.store)
+        await self.tagger.initialize()
+
         logger.info(f"Session {self.session_id[:8]} started. Type 'exit' to quit.")
         logger.info(f"Tools: {len(self.tool_registry.tool_names)} registered")
 
@@ -503,6 +534,26 @@ class MnemosyneAgent:
         if context_prompt:
             system_content += f"\n\n{context_prompt}"
 
+        # Emotional tone adaptation
+        mood_reading = None
+        if self.emotional:
+            mood_reading = self.emotional.detect_mood(user_input)
+            tone = self.emotional.build_tone_instruction(mood_reading)
+            if tone:
+                system_content += f"\n{tone}"
+
+        # Correction rules injection
+        if self.corrections:
+            correction_ctx = await self.corrections.build_correction_context()
+            if correction_ctx:
+                system_content += f"\n\n{correction_ctx}"
+
+        # Goal awareness
+        if self.goals:
+            goal_prompt = await self.goals.get_check_in_prompt()
+            if goal_prompt:
+                system_content += f"\n\n[{goal_prompt}]"
+
         if trace and identity_injected:
             trace.record("identity", "identity_context", {
                 "user_name": self.identity.user.name if self.identity else "",
@@ -628,6 +679,32 @@ class MnemosyneAgent:
         # Skill auto-learning
         if self.skill_learner and response.text:
             self.skill_learner.record_interaction(user_input, response.text)
+
+        # Knowledge graph extraction
+        if self.knowledge_graph:
+            await self.knowledge_graph.extract_and_store(
+                f"{user_input} {response.text}", self._turn_count
+            )
+
+        # Goal detection and progress tracking
+        if self.goals:
+            await self.goals.detect_goals(user_input)
+            await self.goals.detect_progress(user_input)
+
+        # Correction learning
+        if self.corrections and response.text:
+            correction = self.corrections.detect_correction(user_input, response.text)
+            if correction:
+                # Previous response was wrong, user is correcting
+                prev_response = self.messages[-2].content if len(self.messages) >= 2 else ""
+                await self.corrections.store_correction(prev_response[:200], correction, user_input)
+
+        # Auto-tagging
+        if self.tagger:
+            # Tag the most recent entries
+            recent = await self.store.get_recent_entries(limit=2)
+            for entry in recent:
+                await self.tagger.tag_entry(entry.id, entry.content)
 
         # Phase 1: Recency decay (periodic)
         mn = self.config.mnemosyne
@@ -760,6 +837,24 @@ class MnemosyneAgent:
             reflection = await self.reflector.maybe_reflect(self.messages)
             if reflection and self.identity:
                 await self.identity.update_self_from_reflection(reflection)
+        if self.skill_learner and accumulated:
+            self.skill_learner.record_interaction(user_input, accumulated)
+        if self.knowledge_graph:
+            await self.knowledge_graph.extract_and_store(
+                f"{user_input} {accumulated}", self._turn_count
+            )
+        if self.goals:
+            await self.goals.detect_goals(user_input)
+            await self.goals.detect_progress(user_input)
+        if self.corrections and accumulated:
+            correction = self.corrections.detect_correction(user_input, accumulated)
+            if correction:
+                prev = self.messages[-2].content if len(self.messages) >= 2 else ""
+                await self.corrections.store_correction(prev[:200], correction, user_input)
+        if self.tagger:
+            recent = await self.store.get_recent_entries(limit=2)
+            for entry in recent:
+                await self.tagger.tag_entry(entry.id, entry.content)
 
         mn = self.config.mnemosyne
         if mn.recency_decay.enabled and self._turn_count % mn.recency_decay.decay_interval_turns == 0:

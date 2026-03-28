@@ -282,6 +282,74 @@ async def async_main(config_path: str | None = None):
                     print(theme.info("Decision tracing not initialized.\n"))
                 continue
 
+            if cmd == "goals":
+                if agent.goals:
+                    summary = await agent.goals.get_summary()
+                    print(f"\n  {theme.OWL_SMALL} {theme.CYAN}Goals{theme.RESET}")
+                    print(f"  {theme.DIM}{'-' * 40}{theme.RESET}")
+                    print(f"  {summary}\n")
+                else:
+                    print(theme.info("Goal tracker not initialized.\n"))
+                continue
+
+            if cmd == "graph":
+                if agent.knowledge_graph:
+                    summary = await agent.knowledge_graph.get_summary()
+                    print(f"\n  {theme.OWL_SMALL} {theme.CYAN}Knowledge Graph{theme.RESET}")
+                    print(f"  {theme.DIM}{'-' * 40}{theme.RESET}")
+                    print(f"  {summary}\n")
+                else:
+                    print(theme.info("Knowledge graph not initialized.\n"))
+                continue
+
+            if cmd.startswith("graph "):
+                entity_name = cmd.split(maxsplit=1)[1]
+                if agent.knowledge_graph:
+                    entity = await agent.knowledge_graph.get_entity(entity_name)
+                    if entity:
+                        print(f"\n  {theme.CYAN}{entity.name}{theme.RESET} ({entity.entity_type}) - {entity.mention_count} mentions")
+                        for rel in entity.relations:
+                            if "object" in rel:
+                                print(f"    -> {rel['predicate']} -> {rel['object']}")
+                            elif "subject" in rel:
+                                print(f"    <- {rel['subject']} <- {rel['predicate']}")
+                        print()
+                    else:
+                        print(theme.info(f"Entity '{entity_name}' not found.\n"))
+                continue
+
+            if cmd == "mood":
+                if agent.emotional:
+                    trend = agent.emotional.get_mood_trend()
+                    print(f"\n  {theme.OWL_SMALL} {theme.CYAN}Mood Trend{theme.RESET}")
+                    print(f"  Dominant: {trend['dominant']}")
+                    print(f"  Trend: {trend['trend']}")
+                    print(f"  Stability: {trend['stability']}")
+                    if trend.get('history'):
+                        print(f"  Recent: {' -> '.join(trend['history'][-5:])}")
+                    print()
+                continue
+
+            if cmd == "corrections":
+                if agent.corrections:
+                    corrections = await agent.corrections.get_recent_corrections(10)
+                    stats = await agent.corrections.get_stats()
+                    print(f"\n  {theme.OWL_SMALL} {theme.CYAN}Learned Corrections ({stats['total_corrections']}){theme.RESET}")
+                    for c in corrections:
+                        print(f"    {c.rule}")
+                    print()
+                continue
+
+            if cmd == "tags":
+                if agent.tagger:
+                    cloud = await agent.tagger.get_tag_cloud()
+                    print(f"\n  {theme.OWL_SMALL} {theme.CYAN}Topic Tags{theme.RESET}")
+                    for tag, count in sorted(cloud.items(), key=lambda x: -x[1]):
+                        bar = "#" * min(count, 20)
+                        print(f"    {tag:12s} {bar} ({count})")
+                    print()
+                continue
+
             # --- Process user input ---
             try:
                 if streaming:
