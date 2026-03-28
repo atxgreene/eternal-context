@@ -162,6 +162,19 @@ class MnemosyneAgent:
         await self.safety.initialize()
         logger.info(f"Safety: {safety_level.value} mode")
 
+        # Plugin system
+        from .plugins import PluginManager
+        plugins_dir = self.config.base_dir / "plugins"
+        self.plugin_manager = PluginManager(plugins_dir)
+        loaded = self.plugin_manager.discover_and_load(self.tool_registry)
+        if loaded:
+            logger.info(f"Loaded {loaded} plugins")
+
+        # User manager
+        from .users import UserManager
+        self.user_manager = UserManager(self.store)
+        await self.user_manager.initialize()
+
         # Embedding model warm-up
         logger.info("Loading embedding model (first use may be slow)...")
         self.embeddings.encode_one("warmup")
@@ -278,7 +291,34 @@ class MnemosyneAgent:
             else:
                 logger.info(f"Cloud model {name}: not configured")
 
+        # Scheduler for background maintenance
+        from .scheduler import Scheduler
+        self.scheduler = Scheduler()
+
+        # Register maintenance tasks
+        if mn.recency_decay.enabled:
+            self.scheduler.register(
+                "recency_decay",
+                lambda: self.store.apply_recency_decay(mn.recency_decay.lambda_),
+                interval_seconds=300,  # Every 5 minutes
+            )
+        if mn.deduplication.enabled and self.deduplicator:
+            self.scheduler.register(
+                "dedup",
+                lambda: self.deduplicator.deduplicate(),
+                interval_seconds=3600,  # Every hour
+            )
+        if self.forgetting:
+            self.scheduler.register(
+                "forgetting",
+                lambda: self.forgetting.apply_forgetting(),
+                interval_seconds=1800,  # Every 30 minutes
+            )
+
+        await self.scheduler.start()
+
         logger.info(f"Session {self.session_id[:8]} started. Type 'exit' to quit.")
+        logger.info(f"Tools: {len(self.tool_registry.tool_names)} registered")
 
     def _register_builtin_tools(self):
         """Register built-in tools."""
@@ -290,6 +330,16 @@ class MnemosyneAgent:
         from .tools.builtin.code_audit import create_audit_handler
         audit_schema, audit_handler = create_audit_handler()
         self.tool_registry.register(audit_schema, audit_handler)
+
+        # File tools
+        from .tools.builtin.file_tools import create_file_handlers
+        for schema, handler in create_file_handlers():
+            self.tool_registry.register(schema, handler)
+
+        # System tools (shell, web fetch, system info)
+        from .tools.builtin.system_tools import create_system_handlers
+        for schema, handler in create_system_handlers():
+            self.tool_registry.register(schema, handler)
 
     # --- Session Continuity (Phase 1) ---
 
@@ -633,7 +683,16 @@ class MnemosyneAgent:
         return "\n".join(lines)
 
     async def shutdown(self):
-        """Clean shutdown — generate summary, end session, close DB."""
+        """Clean shutdown — stop scheduler, generate summary, end session, close DB."""
+        # Stop background tasks
+        if hasattr(self, 'scheduler') and self.scheduler:
+            await self.scheduler.stop()
+
+        # Update user profiles
+        if hasattr(self, 'user_manager') and self.user_manager:
+            for ctx in self.user_manager._cache.values():
+                await self.user_manager.update(ctx)
+
         # Generate session summary for future wake-ups
         if self.config.mnemosyne.session_continuity.enabled:
             summary = await self._generate_session_summary()

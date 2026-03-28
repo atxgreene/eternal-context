@@ -69,7 +69,7 @@ async def async_main(config_path: str | None = None):
     user_name = getattr(config, '_user_name', None)
     if user_name:
         print(f"  {theme.DIM}User:{theme.RESET}      {user_name}")
-    print(f"\n  {theme.DIM}Commands: memory, health, identity, safety, context, tasks, audit, predict, exit{theme.RESET}\n")
+    print(f"\n  {theme.DIM}Commands: memory, health, identity, safety, context, tools, tasks, audit, predict, users, plugins, scheduler, export, exit{theme.RESET}\n")
 
     prompt = f"{theme.MAGENTA}mnem>{theme.RESET} "
 
@@ -198,6 +198,57 @@ async def async_main(config_path: str | None = None):
                         print(theme.info("Momentum not yet computed (need 2+ turns).\n"))
                 else:
                     print(theme.info("Predictive retrieval not enabled.\n"))
+                continue
+
+            if cmd == "plugins":
+                if hasattr(agent, 'plugin_manager'):
+                    plugins = agent.plugin_manager.list_plugins()
+                    if plugins:
+                        print(f"\n  {theme.OWL_SMALL} {theme.CYAN}Loaded Plugins{theme.RESET}")
+                        for p in plugins:
+                            print(f"    {p['name']}: {p['description']}")
+                    else:
+                        print(theme.info("No plugins loaded."))
+                    print()
+                continue
+
+            if cmd == "users":
+                if hasattr(agent, 'user_manager'):
+                    stats = await agent.user_manager.get_user_stats()
+                    print(f"\n  {theme.OWL_SMALL} {theme.CYAN}Users{theme.RESET}")
+                    print(f"  Total users: {stats['total_users']}")
+                    print(f"  Total interactions: {stats['total_interactions']}")
+                    if stats['by_channel']:
+                        for ch, count in stats['by_channel'].items():
+                            print(f"    {ch}: {count}")
+                    print()
+                continue
+
+            if cmd == "tools":
+                names = agent.tool_registry.tool_names
+                print(f"\n  {theme.OWL_SMALL} {theme.CYAN}Registered Tools ({len(names)}){theme.RESET}")
+                for name in sorted(names):
+                    print(f"    {name}")
+                print()
+                continue
+
+            if cmd == "scheduler":
+                if hasattr(agent, 'scheduler'):
+                    tasks = agent.scheduler.get_status()
+                    print(f"\n  {theme.OWL_SMALL} {theme.CYAN}Scheduled Tasks{theme.RESET}")
+                    for t in tasks:
+                        status = theme.GREEN + "ON" + theme.RESET if t['enabled'] else theme.RED + "OFF" + theme.RESET
+                        print(f"    [{status}] {t['name']} (every {t['interval']}, runs: {t['runs']}, last: {t['last_run']})")
+                    print()
+                continue
+
+            if cmd.startswith("export"):
+                parts = cmd.split(maxsplit=1)
+                path = parts[1] if len(parts) > 1 else "data/export.json"
+                from .export import MemoryExporter
+                exporter = MemoryExporter(agent.store)
+                stats = await exporter.export_json(path)
+                print(theme.success(f"Exported to {path}: {stats}\n"))
                 continue
 
             # --- Process user input ---

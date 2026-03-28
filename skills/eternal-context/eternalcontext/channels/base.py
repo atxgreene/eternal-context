@@ -15,6 +15,7 @@ class ChannelType(Enum):
     DISCORD = "discord"
     SLACK = "slack"
     REST_API = "rest_api"
+    WEBHOOK = "webhook"
 
 
 @dataclass
