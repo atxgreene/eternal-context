@@ -108,9 +108,14 @@ class AdversarialTester:
         stats = await self.store.get_stats()
         contradictions = await self.detect_contradictions()
 
-        # Check for orphaned embeddings (entries without embeddings)
+        # Check for orphaned embeddings (entries without embeddings in DB)
         entries = await self.store.get_entries(limit=10000)
-        orphaned = sum(1 for e in entries if e.embedding is None)
+        # Query DB directly since get_entries uses LEFT JOIN which may not load embeddings
+        orphan_rows = await self.store.db.execute_fetchall(
+            """SELECT COUNT(*) FROM memory_entries e
+               WHERE NOT EXISTS (SELECT 1 FROM embeddings emb WHERE emb.entry_id = e.id)"""
+        )
+        orphaned = orphan_rows[0][0] if orphan_rows else 0
 
         # Check for zero-importance entries
         zero_importance = sum(1 for e in entries if e.importance <= 0.01)

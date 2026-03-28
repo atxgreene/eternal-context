@@ -132,7 +132,11 @@ async def async_main(config_path: str | None = None):
                 if streaming:
                     sys.stdout.write("\n")
                     async for chunk in agent.process_stream(user_input):
-                        sys.stdout.write(chunk)
+                        try:
+                            sys.stdout.write(chunk)
+                        except UnicodeEncodeError:
+                            # Windows cp1252 can't handle some Unicode — strip problematic chars
+                            sys.stdout.write(chunk.encode("ascii", errors="replace").decode("ascii"))
                         sys.stdout.flush()
                     sys.stdout.write("\n\n")
                     sys.stdout.flush()
