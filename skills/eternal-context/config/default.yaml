@@ -1,0 +1,63 @@
+models:
+  local:
+    provider: ollama
+    model: hermes3:8b
+    host: http://127.0.0.1:11434
+    timeout_seconds: 120
+    temperature: 0.7
+    max_tokens: 4096
+  cloud:
+    anthropic:
+      model: claude-sonnet-4-20250514
+      max_tokens: 8192
+      timeout_seconds: 180
+    gemini:
+      model: gemini-2.0-flash
+      max_tokens: 8192
+      timeout_seconds: 120
+  routing:
+    complexity_threshold: 0.6
+    max_local_retries: 1
+    fallback_chain:
+      - anthropic
+      - gemini
+
+memory:
+  database_path: ./data/memory.db
+  tier1:
+    max_tokens: 4000
+    eviction: importance_weighted
+  tier2:
+    max_tokens: 32000
+    compression_ratio: 7.6
+  tier3:
+    max_anchors: 100000
+  consolidation:
+    threshold_tokens: 2000
+    entropy_weight: 0.3
+    drift_weight: 0.3
+    retrieval_weight: 0.4
+  embeddings:
+    model: all-MiniLM-L6-v2
+    dimension: 384
+    batch_size: 32
+    cache_size: 10000
+  quality:
+    min_precision: 0.85
+    min_fidelity: 0.95
+    max_latency_ms: 10.0
+
+sdi:
+  weights:
+    importance: 0.4
+    recency: 0.2
+    uniqueness: 0.2
+    relevance: 0.2
+  context_budget_tokens: 3000
+
+tools:
+  timeout_seconds: 30
+
+cli:
+  prompt: "eternal> "
+  max_history: 1000
