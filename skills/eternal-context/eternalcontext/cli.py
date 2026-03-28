@@ -5,15 +5,18 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
+from pathlib import Path
 
+from . import theme
 from .agent import MnemosyneAgent
 from .config import load_config
+from .onboarding import apply_overrides, check_first_run, mark_initialized, run_onboarding
 
 
 def setup_logging():
     logging.basicConfig(
         level=logging.INFO,
-        format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
+        format=f"%(asctime)s {theme.DIM}[%(name)s]{theme.RESET} %(levelname)s: %(message)s",
         datefmt="%H:%M:%S",
     )
 
@@ -24,6 +27,21 @@ async def async_main(config_path: str | None = None):
     logger = logging.getLogger("mnemosyne")
 
     config = load_config(config_path)
+    data_dir = config.base_dir / config.memory.database_path
+    data_dir = Path(data_dir).parent
+
+    # First-run onboarding
+    if await check_first_run(data_dir):
+        try:
+            overrides = await run_onboarding(config.base_dir)
+            apply_overrides(config, overrides)
+            await mark_initialized(data_dir)
+        except Exception as e:
+            logger.debug(f"Onboarding skipped: {e}")
+            # Non-interactive mode (piped input) — skip wizard
+            data_dir.mkdir(parents=True, exist_ok=True)
+            await mark_initialized(data_dir)
+
     agent = MnemosyneAgent(config)
 
     try:
@@ -32,13 +50,28 @@ async def async_main(config_path: str | None = None):
         logger.error(f"Failed to initialize: {e}")
         sys.exit(1)
 
-    prompt = config.cli.prompt
+    # Themed startup
     streaming = config.mnemosyne.streaming.enabled
-    print(f"\nMnemosyne Agent v0.2.0")
-    print(f"Session: {agent.session_id[:8]}")
-    print(f"Model: {agent.router.local_model.name() if agent.router else 'none'}")
-    print(f"Streaming: {'on' if streaming else 'off'}")
-    print(f"Type 'exit' to quit. Commands: memory, health, context, tasks, audit\n")
+    has_sessions = bool(agent._session_context)
+
+    if has_sessions:
+        print(theme.SESSION_WAKE)
+    else:
+        print(theme.STARTUP_BANNER)
+
+    # Status line
+    model_name = agent.router.local_model.name() if agent.router else "none"
+    print(f"  {theme.DIM}Session:{theme.RESET}   {agent.session_id[:8]}")
+    print(f"  {theme.DIM}Model:{theme.RESET}     {model_name}")
+    print(f"  {theme.DIM}Streaming:{theme.RESET} {'on' if streaming else 'off'}")
+    stats = await agent.store.get_stats()
+    print(f"  {theme.DIM}Memories:{theme.RESET}  {stats.total_entries} entries, {stats.tier3_anchors} anchors")
+    user_name = getattr(config, '_user_name', None)
+    if user_name:
+        print(f"  {theme.DIM}User:{theme.RESET}      {user_name}")
+    print(f"\n  {theme.DIM}Commands: memory, health, context, tasks, audit, predict, exit{theme.RESET}\n")
+
+    prompt = f"{theme.MAGENTA}mnem>{theme.RESET} "
 
     try:
         while True:
@@ -47,7 +80,7 @@ async def async_main(config_path: str | None = None):
                     None, lambda: input(prompt)
                 )
             except (EOFError, KeyboardInterrupt):
-                print("\nGoodbye.")
+                print(theme.GOODBYE)
                 break
 
             user_input = user_input.strip()
@@ -58,36 +91,51 @@ async def async_main(config_path: str | None = None):
             cmd = user_input.lower()
 
             if cmd in ("exit", "quit", "q"):
-                print("Goodbye.")
+                print(theme.GOODBYE)
                 break
 
             if cmd == "memory":
-                print(await agent.get_memory_stats())
+                owl = theme.OWL_SMALL
+                s = await agent.store.get_stats()
+                print(f"\n  {owl} {theme.CYAN}Memory Stats{theme.RESET}")
+                print(f"  {theme.DIM}{'-' * 40}{theme.RESET}")
+                print(f"  Tier 1 (Working):    {theme.WHITE}{s.tier1_entries}{theme.RESET} entries, ~{s.tier1_tokens} tokens")
+                print(f"  Tier 2 (Short-term): {theme.WHITE}{s.tier2_entries}{theme.RESET} entries, ~{s.tier2_tokens} tokens")
+                print(f"  Tier 3 (Long-term):  {theme.WHITE}{s.tier3_anchors}{theme.RESET} anchors")
+                print(f"  Total:               {theme.BOLD}{s.total_entries}{theme.RESET} entries")
+                print(f"  Sessions:            {s.sessions}\n")
                 continue
 
             if cmd == "health":
-                print(await agent.get_health_report())
+                print(f"\n  {theme.OWL_SMALL} {theme.CYAN}Health Report{theme.RESET}")
+                print(f"  {theme.DIM}{'-' * 40}{theme.RESET}")
+                report = await agent.get_health_report()
+                print(report + "\n")
                 continue
 
             if cmd == "session":
-                print(f"Session ID: {agent.session_id}")
-                print(f"Conversation turns: {agent._turn_count}")
+                print(f"\n  Session: {agent.session_id}")
+                print(f"  Turns:   {agent._turn_count}\n")
                 continue
 
             if cmd == "context":
-                print(await agent.get_context_visualization())
+                viz = await agent.get_context_visualization()
+                print(f"\n{viz}\n")
                 continue
 
             if cmd == "tasks":
                 if agent.heartbeat:
                     tasks = await agent.heartbeat.get_pending_tasks()
                     if tasks:
+                        print(f"\n  {theme.OWL_SMALL} {theme.CYAN}Pending Tasks{theme.RESET}")
                         for t in tasks:
-                            print(f"  [{t.status}] {t.task_id}: {t.description} ({t.progress:.0%})")
+                            status_color = theme.GREEN if t.status == "running" else theme.YELLOW
+                            print(f"  {status_color}[{t.status}]{theme.RESET} {t.task_id}: {t.description} ({t.progress:.0%})")
+                        print()
                     else:
-                        print("  No pending tasks.")
+                        print(theme.info("No pending tasks.\n"))
                 else:
-                    print("  Heartbeat not enabled.")
+                    print(theme.info("Heartbeat not enabled.\n"))
                 continue
 
             if cmd.startswith("resume "):
@@ -95,57 +143,60 @@ async def async_main(config_path: str | None = None):
                 if agent.heartbeat:
                     state = await agent.heartbeat.resume(task_id)
                     if state:
-                        print(f"Resumed task {task_id}: {state.description}")
+                        print(theme.success(f"Resumed task {task_id}: {state.description}\n"))
                     else:
-                        print(f"Task {task_id} not found.")
+                        print(theme.error(f"Task {task_id} not found.\n"))
                 else:
-                    print("Heartbeat not enabled.")
+                    print(theme.info("Heartbeat not enabled.\n"))
                 continue
 
             if cmd == "audit":
                 if agent.config.mnemosyne.adversarial.enabled:
                     from .testing.adversarial import AdversarialTester
                     tester = AdversarialTester(agent.store, agent.embeddings)
-                    print("Running memory audit...")
+                    print(f"\n  {theme.OWL_SMALL} {theme.CYAN}Memory Audit{theme.RESET}")
+                    print(f"  {theme.DIM}{'-' * 40}{theme.RESET}")
                     results = await tester.run_full_audit()
                     for k, v in results.items():
-                        print(f"  {k}: {v}")
+                        color = theme.GREEN if v == "OK" or v == 0 else theme.YELLOW if isinstance(v, int) and v < 5 else theme.RED if v == "NEEDS_ATTENTION" else ""
+                        print(f"  {k}: {color}{v}{theme.RESET}")
+                    print()
                 else:
-                    print("Adversarial testing not enabled.")
+                    print(theme.info("Adversarial testing not enabled.\n"))
                 continue
 
             if cmd == "predict":
                 if agent.predictor:
+                    import numpy as np
                     momentum = agent.predictor.compute_momentum()
                     if momentum is not None:
-                        import numpy as np
-                        print(f"  Momentum magnitude: {np.linalg.norm(momentum):.4f}")
-                        print(f"  Window: {len(agent.predictor._recent_embeddings)} embeddings")
+                        print(f"\n  {theme.OWL_SMALL} {theme.CYAN}Predictive Momentum{theme.RESET}")
+                        print(f"  Magnitude: {np.linalg.norm(momentum):.4f}")
+                        print(f"  Window:    {len(agent.predictor._recent_embeddings)} embeddings\n")
                     else:
-                        print("  Momentum not yet computed (need 2+ turns).")
+                        print(theme.info("Momentum not yet computed (need 2+ turns).\n"))
                 else:
-                    print("  Predictive retrieval not enabled.")
+                    print(theme.info("Predictive retrieval not enabled.\n"))
                 continue
 
             # --- Process user input ---
             try:
                 if streaming:
-                    sys.stdout.write("\n")
+                    sys.stdout.write(f"\n{theme.DIM}")
                     async for chunk in agent.process_stream(user_input):
                         try:
                             sys.stdout.write(chunk)
                         except UnicodeEncodeError:
-                            # Windows cp1252 can't handle some Unicode — strip problematic chars
                             sys.stdout.write(chunk.encode("ascii", errors="replace").decode("ascii"))
                         sys.stdout.flush()
-                    sys.stdout.write("\n\n")
+                    sys.stdout.write(f"{theme.RESET}\n\n")
                     sys.stdout.flush()
                 else:
                     response = await agent.process(user_input)
-                    print(f"\n{response}\n")
+                    print(f"\n{theme.DIM}{response}{theme.RESET}\n")
             except Exception as e:
                 logger.error(f"Error: {e}", exc_info=True)
-                print(f"[Error: {e}]")
+                print(theme.error(str(e)))
 
     finally:
         await agent.shutdown()
