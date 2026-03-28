@@ -7,6 +7,8 @@ import re
 import time
 from typing import Optional
 
+from collections.abc import AsyncIterator
+
 from .base import BaseModel, Message, ModelResponse, ToolCall, ToolSchema, TokenUsage
 
 
@@ -98,6 +100,40 @@ class HermesModel(BaseModel):
             model=self.name(),
             latency_ms=(time.perf_counter() - start) * 1000,
         )
+
+    async def generate_stream(
+        self,
+        messages: list[Message],
+        tools: Optional[list[ToolSchema]] = None,
+    ) -> AsyncIterator[str]:
+        """Stream response tokens from Ollama."""
+        client = self._get_client()
+        ollama_messages = self._build_messages(messages, tools)
+
+        try:
+            accumulated = ""
+            async for chunk in await client.chat(
+                model=self._model,
+                messages=ollama_messages,
+                stream=True,
+                options={
+                    "temperature": self._temperature,
+                    "num_predict": self._max_tokens,
+                },
+            ):
+                delta = chunk.message.content or ""
+                accumulated += delta
+                # Don't yield tool call XML fragments mid-stream
+                if "<tool_call>" not in accumulated:
+                    yield delta
+                elif "</tool_call>" in accumulated:
+                    # Tool call complete — parse it but don't yield the XML
+                    pass
+
+            # After stream completes, check for tool calls in the full text
+            # The agent handles tool calls via the non-streaming path
+        except Exception as e:
+            yield f"[Hermes stream error: {e}]"
 
     def _build_messages(
         self,

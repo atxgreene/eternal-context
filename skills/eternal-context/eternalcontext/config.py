@@ -102,6 +102,148 @@ class ToolsConfig:
     timeout_seconds: int = 30
 
 
+# --- Mnemosyne Feature Configs ---
+
+@dataclass
+class SessionContinuityConfig:
+    enabled: bool = True
+    sessions_to_load: int = 5
+    max_summary_tokens: int = 500
+
+
+@dataclass
+class StreamingConfig:
+    enabled: bool = True
+
+
+@dataclass
+class RecencyDecayConfig:
+    enabled: bool = True
+    lambda_: float = 0.001
+    decay_interval_turns: int = 10
+
+
+@dataclass
+class ReflectionConfig:
+    enabled: bool = True
+    interval_turns: int = 5
+    importance: float = 0.85
+
+
+@dataclass
+class FeedbackConfig:
+    enabled: bool = True
+    boost_delta: float = 0.15
+    penalty_delta: float = 0.1
+
+
+@dataclass
+class ExtractionConfig:
+    enabled: bool = True
+    use_llm: bool = False
+
+
+@dataclass
+class DualRetrievalConfig:
+    enabled: bool = True
+    bm25_weight: float = 0.4
+    dense_weight: float = 0.6
+
+
+@dataclass
+class DeduplicationConfig:
+    enabled: bool = True
+    threshold: float = 0.9
+    run_on_startup: bool = True
+
+
+@dataclass
+class ToolDiscoveryConfig:
+    enabled: bool = True
+    skills_dir: str = "../../skills"
+
+
+@dataclass
+class TaskScopeConfig:
+    enabled: bool = True
+
+
+@dataclass
+class HeartbeatConfig:
+    enabled: bool = True
+    auto_resume: bool = False
+
+
+@dataclass
+class ValidationConfig:
+    enabled: bool = False
+    min_judgment_score: float = 0.6
+    retry_on_failure: bool = True
+
+
+@dataclass
+class ForgettingConfig:
+    enabled: bool = True
+    base_half_life_hours: float = 24.0
+    access_boost_factor: float = 1.5
+    eviction_threshold: float = 0.1
+    apply_interval_turns: int = 20
+
+
+@dataclass
+class PredictiveConfig:
+    enabled: bool = True
+    momentum_window: int = 3
+    momentum_weight: float = 0.3
+
+
+@dataclass
+class DistillationConfig:
+    enabled: bool = True
+    fallback_to_heuristic: bool = True
+
+
+@dataclass
+class MultiModalConfig:
+    enabled: bool = False
+    clip_model: str = "openai/clip-vit-base-patch32"
+
+
+@dataclass
+class SharingConfig:
+    enabled: bool = False
+    shared_db_path: str = "./data/shared_memory.db"
+    instance_id: str = "auto"
+
+
+@dataclass
+class AdversarialConfig:
+    enabled: bool = True
+    auto_audit_on_startup: bool = False
+
+
+@dataclass
+class MnemosyneConfig:
+    session_continuity: SessionContinuityConfig = field(default_factory=SessionContinuityConfig)
+    streaming: StreamingConfig = field(default_factory=StreamingConfig)
+    recency_decay: RecencyDecayConfig = field(default_factory=RecencyDecayConfig)
+    reflection: ReflectionConfig = field(default_factory=ReflectionConfig)
+    feedback: FeedbackConfig = field(default_factory=FeedbackConfig)
+    extraction: ExtractionConfig = field(default_factory=ExtractionConfig)
+    dual_retrieval: DualRetrievalConfig = field(default_factory=DualRetrievalConfig)
+    deduplication: DeduplicationConfig = field(default_factory=DeduplicationConfig)
+    tool_discovery: ToolDiscoveryConfig = field(default_factory=ToolDiscoveryConfig)
+    task_scope: TaskScopeConfig = field(default_factory=TaskScopeConfig)
+    heartbeat: HeartbeatConfig = field(default_factory=HeartbeatConfig)
+    validation: ValidationConfig = field(default_factory=ValidationConfig)
+    forgetting: ForgettingConfig = field(default_factory=ForgettingConfig)
+    predictive: PredictiveConfig = field(default_factory=PredictiveConfig)
+    distillation: DistillationConfig = field(default_factory=DistillationConfig)
+    multimodal: MultiModalConfig = field(default_factory=MultiModalConfig)
+    sharing: SharingConfig = field(default_factory=SharingConfig)
+    adversarial: AdversarialConfig = field(default_factory=AdversarialConfig)
+
+
 @dataclass
 class CLIConfig:
     prompt: str = "eternal> "
@@ -115,6 +257,7 @@ class Config:
     sdi: SDIConfig = field(default_factory=SDIConfig)
     tools: ToolsConfig = field(default_factory=ToolsConfig)
     cli: CLIConfig = field(default_factory=CLIConfig)
+    mnemosyne: MnemosyneConfig = field(default_factory=MnemosyneConfig)
     base_dir: Path = field(default_factory=lambda: Path("."))
 
 
@@ -224,6 +367,34 @@ def load_config(path: Optional[str] = None) -> Config:
         config.tools = _build_dataclass(ToolsConfig, raw["tools"])
     if "cli" in raw:
         config.cli = _build_dataclass(CLIConfig, raw["cli"])
+
+    # Parse mnemosyne feature configs
+    if "mnemosyne" in raw:
+        mn = raw["mnemosyne"]
+        mc = config.mnemosyne
+        feature_map = {
+            "session_continuity": (SessionContinuityConfig, "session_continuity"),
+            "streaming": (StreamingConfig, "streaming"),
+            "recency_decay": (RecencyDecayConfig, "recency_decay"),
+            "reflection": (ReflectionConfig, "reflection"),
+            "feedback": (FeedbackConfig, "feedback"),
+            "extraction": (ExtractionConfig, "extraction"),
+            "dual_retrieval": (DualRetrievalConfig, "dual_retrieval"),
+            "deduplication": (DeduplicationConfig, "deduplication"),
+            "tool_discovery": (ToolDiscoveryConfig, "tool_discovery"),
+            "task_scope": (TaskScopeConfig, "task_scope"),
+            "heartbeat": (HeartbeatConfig, "heartbeat"),
+            "validation": (ValidationConfig, "validation"),
+            "forgetting": (ForgettingConfig, "forgetting"),
+            "predictive": (PredictiveConfig, "predictive"),
+            "distillation": (DistillationConfig, "distillation"),
+            "multimodal": (MultiModalConfig, "multimodal"),
+            "sharing": (SharingConfig, "sharing"),
+            "adversarial": (AdversarialConfig, "adversarial"),
+        }
+        for key, (cls, attr) in feature_map.items():
+            if key in mn:
+                setattr(mc, attr, _build_dataclass(cls, mn[key]))
 
     config.base_dir = config_path.parent.parent
     return config

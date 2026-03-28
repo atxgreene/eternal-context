@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -78,6 +79,15 @@ class BaseModel(ABC):
     ) -> ModelResponse:
         """Generate a response from the model."""
         ...
+
+    async def generate_stream(
+        self,
+        messages: list[Message],
+        tools: Optional[list[ToolSchema]] = None,
+    ) -> AsyncIterator[str]:
+        """Stream response tokens. Default: fallback to generate()."""
+        response = await self.generate(messages, tools)
+        yield response.text
 
     @abstractmethod
     async def health_check(self) -> bool:

@@ -59,5 +59,72 @@ tools:
   timeout_seconds: 30
 
 cli:
-  prompt: "eternal> "
+  prompt: "mnem> "
   max_history: 1000
+
+# --- Mnemosyne Feature Toggles ---
+mnemosyne:
+  session_continuity:
+    enabled: true
+    sessions_to_load: 5
+    max_summary_tokens: 500
+  streaming:
+    enabled: true
+  recency_decay:
+    enabled: true
+    lambda_: 0.001
+    decay_interval_turns: 10
+  reflection:
+    enabled: true
+    interval_turns: 5
+    importance: 0.85
+  feedback:
+    enabled: true
+    boost_delta: 0.15
+    penalty_delta: 0.1
+  extraction:
+    enabled: true
+    use_llm: false
+  dual_retrieval:
+    enabled: true
+    bm25_weight: 0.4
+    dense_weight: 0.6
+  deduplication:
+    enabled: true
+    threshold: 0.9
+    run_on_startup: true
+  tool_discovery:
+    enabled: true
+    skills_dir: "../../skills"
+  task_scope:
+    enabled: true
+  heartbeat:
+    enabled: true
+    auto_resume: false
+  validation:
+    enabled: false
+    min_judgment_score: 0.6
+    retry_on_failure: true
+  forgetting:
+    enabled: true
+    base_half_life_hours: 24.0
+    access_boost_factor: 1.5
+    eviction_threshold: 0.1
+    apply_interval_turns: 20
+  predictive:
+    enabled: true
+    momentum_window: 3
+    momentum_weight: 0.3
+  distillation:
+    enabled: true
+    fallback_to_heuristic: true
+  multimodal:
+    enabled: false
+    clip_model: "openai/clip-vit-base-patch32"
+  sharing:
+    enabled: false
+    shared_db_path: "./data/shared_memory.db"
+    instance_id: "auto"
+  adversarial:
+    enabled: true
+    auto_audit_on_startup: false

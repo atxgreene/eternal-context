@@ -1,3 +1,4 @@
-"""EternalContext — Hybrid AI agent with infinite persistent memory."""
+"""Mnemosyne — Near-sentient hybrid AI agent with infinite persistent memory."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
+__project__ = "Mnemosyne"

@@ -93,12 +93,24 @@ class SDIContextBuilder:
         query: str,
         query_embedding: np.ndarray,
         budget_tokens: int = 3000,
+        weight_overrides: Optional[dict] = None,
     ) -> list[MemoryEntry]:
-        """Select the most relevant context within a token budget using SDI."""
+        """Select the most relevant context within a token budget using SDI.
+
+        Args:
+            weight_overrides: Optional dict to temporarily override SDI weights
+                for task-scoped context injection (Phase 4).
+        """
+        # Temporarily apply weight overrides if provided
+        original_weights = self.weights.copy()
+        if weight_overrides:
+            self.weights = {**self.weights, **weight_overrides}
+
         # Retrieve candidates from all tiers
         candidates = await self.retriever.retrieve(query, query_embedding, k=30)
 
         if not candidates:
+            self.weights = original_weights
             return []
 
         # Score each candidate with SDI
@@ -121,6 +133,9 @@ class SDIContextBuilder:
                 continue
             selected.append(sdi_score.entry)
             tokens_used += entry_tokens
+
+        # Restore original weights
+        self.weights = original_weights
 
         return selected
 

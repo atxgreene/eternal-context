@@ -1,8 +1,10 @@
-"""EternalContext Agent — core orchestrator tying memory, models, and tools."""
+"""Mnemosyne Agent — near-sentient hybrid AI with infinite persistent memory."""
 
 from __future__ import annotations
 
 import logging
+import sys
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Optional
 from uuid import uuid4
@@ -13,34 +15,38 @@ from .memory.consolidator import MemoryConsolidator
 from .memory.embeddings import EmbeddingEngine
 from .memory.quality import QualityMonitor
 from .memory.retriever import MemoryRetriever
-from .memory.sdi import SDIContextBuilder
+from .memory.sdi import SDIContextBuilder, SDIScore
 from .memory.store import MemoryStore
 from .models.base import BaseModel, Message, ModelResponse, ToolSchema
-from .models.hermes import HermesModel
 from .router import ModelRouter
 from .tools.executor import ToolExecutor
 from .tools.registry import ToolRegistry
 
-logger = logging.getLogger("eternalcontext")
+logger = logging.getLogger("mnemosyne")
 
 SYSTEM_PROMPT = """\
-You are EternalContext, a persistent AI assistant with infinite memory.
-You remember everything from past conversations via your memory system.
+You are Mnemosyne, a persistent AI assistant with infinite memory.
+You remember everything — past conversations, user preferences, facts, and context.
+You wake up each session with memories from previous sessions intact.
 You can use tools to recall, remember, or forget information.
-Be helpful, concise, and accurate. When you recall relevant context, use it naturally.
+Be helpful, concise, and accurate. Weave recalled context naturally into your responses.
 If you don't know something, say so — don't fabricate.
 """
 
 MAX_TOOL_LOOPS = 5
 
 
-class EternalContextAgent:
-    """The central agent that orchestrates memory, routing, and tool execution."""
+class MnemosyneAgent:
+    """The central agent — orchestrates memory, routing, tools, learning, and persistence."""
 
     def __init__(self, config: Config):
         self.config = config
         self.session_id = str(uuid4())
         self.messages: list[Message] = []
+        self._turn_count = 0
+        self._session_context = ""
+        self._last_context_entry_ids: list[int] = []
+        self._last_sdi_scores: list[SDIScore] = []
 
         # Memory subsystem
         db_path = str(config.base_dir / config.memory.database_path)
@@ -57,21 +63,37 @@ class EternalContextAgent:
 
         # Model routing
         self.router: Optional[ModelRouter] = None
-        self.model: Optional[BaseModel] = None  # Active model (set by router or directly)
 
         # Tools
         self.tool_registry = ToolRegistry()
         self.tool_executor: Optional[ToolExecutor] = None
 
+        # Phase 2: Learning subsystems (initialized in initialize())
+        self.reflector = None  # ReflectionEngine
+        self.feedback = None   # FeedbackCalibrator
+        self.extractor = None  # MemoryExtractor
+
+        # Phase 3: Intelligence subsystems
+        self.deduplicator = None  # MemoryDeduplicator
+
+        # Phase 4: Persistence subsystems
+        self.heartbeat = None     # HeartbeatManager
+        self.forgetting = None    # ForgettingCurve
+        self.task_classifier = None  # TaskScopeClassifier
+        self.validator = None     # ValidationGate
+
+        # Phase 5: Transcendence subsystems
+        self.predictor = None  # PredictiveRetriever
+
     async def initialize(self):
         """Initialize all subsystems."""
-        logger.info("Initializing EternalContext agent...")
+        logger.info("Initializing Mnemosyne agent...")
 
-        # Database
+        # Database (includes schema migrations)
         await self.store.initialize()
         await self.store.create_session(self.session_id)
 
-        # Retriever and SDI
+        # Core memory subsystems
         self.retriever = MemoryRetriever(self.store, self.embeddings)
         self.sdi = SDIContextBuilder(
             store=self.store,
@@ -84,17 +106,12 @@ class EternalContextAgent:
                 "relevance": self.config.sdi.weights.relevance,
             },
         )
-
-        # Consolidator and quality monitor
         self.consolidator = MemoryConsolidator(
             store=self.store,
             compressor=self.compressor,
             embeddings=self.embeddings,
             tier1_max_tokens=self.config.memory.tier1.max_tokens,
             tier2_max_tokens=self.config.memory.tier2.max_tokens,
-            entropy_weight=self.config.memory.consolidation.entropy_weight,
-            drift_weight=self.config.memory.consolidation.drift_weight,
-            retrieval_weight=self.config.memory.consolidation.retrieval_weight,
         )
         self.quality = QualityMonitor(
             store=self.store,
@@ -103,9 +120,8 @@ class EternalContextAgent:
             max_latency_ms=self.config.memory.quality.max_latency_ms,
         )
 
-        # Model router — handles local/cloud routing
+        # Model router
         self.router = ModelRouter(self.config.models)
-        self.model = self.router.local_model  # Default active model reference
 
         # Tools
         self.tool_executor = ToolExecutor(
@@ -113,68 +129,212 @@ class EternalContextAgent:
         )
         self._register_builtin_tools()
 
-        # Embedding model warm-up (loads on first use)
+        # Embedding model warm-up
         logger.info("Loading embedding model (first use may be slow)...")
         self.embeddings.encode_one("warmup")
+
+        # --- Phase 1: Session continuity ---
+        mn = self.config.mnemosyne
+        if mn.session_continuity.enabled:
+            self._session_context = await self._load_session_memories()
+            if self._session_context:
+                logger.info("Loaded memories from previous sessions")
+
+        # Apply recency decay on startup
+        if mn.recency_decay.enabled:
+            await self.store.apply_recency_decay(mn.recency_decay.lambda_)
+
+        # --- Phase 2: Learning subsystems ---
+        if mn.reflection.enabled:
+            from .memory.reflection import ReflectionEngine
+            self.reflector = ReflectionEngine(
+                store=self.store, embeddings=self.embeddings,
+                model=self.router.local_model,
+                interval_turns=mn.reflection.interval_turns,
+            )
+        if mn.feedback.enabled:
+            from .memory.feedback import FeedbackCalibrator
+            self.feedback = FeedbackCalibrator(
+                store=self.store,
+                boost_delta=mn.feedback.boost_delta,
+                penalty_delta=mn.feedback.penalty_delta,
+            )
+        if mn.extraction.enabled:
+            from .memory.extractor import MemoryExtractor
+            self.extractor = MemoryExtractor(
+                store=self.store, embeddings=self.embeddings,
+            )
+
+        # --- Phase 3: Intelligence ---
+        if mn.dual_retrieval.enabled:
+            from .memory.sparse import BM25Index
+            bm25 = BM25Index()
+            await bm25.build_from_store(self.store)
+            self.retriever.bm25 = bm25
+            self.retriever.bm25_weight = mn.dual_retrieval.bm25_weight
+            logger.info("BM25 index built")
+
+        if mn.deduplication.enabled and mn.deduplication.run_on_startup:
+            from .memory.dedup import MemoryDeduplicator
+            self.deduplicator = MemoryDeduplicator(
+                store=self.store, embeddings=self.embeddings,
+                threshold=mn.deduplication.threshold,
+            )
+            merged = await self.deduplicator.deduplicate()
+            if merged > 0:
+                logger.info(f"Deduplicated {merged} memory entries on startup")
+
+        if mn.tool_discovery.enabled:
+            from .tools.discovery import ToolDiscovery
+            skills_dir = self.config.base_dir / mn.tool_discovery.skills_dir
+            if skills_dir.exists():
+                discovery = ToolDiscovery(skills_dir)
+                discovered = discovery.scan()
+                discovery.register_all(self.tool_registry)
+                if discovered:
+                    logger.info(f"Auto-discovered {len(discovered)} skills as tools")
+
+        # --- Phase 4: Persistence ---
+        if mn.heartbeat.enabled:
+            from .heartbeat import HeartbeatManager
+            self.heartbeat = HeartbeatManager(self.store)
+            pending = await self.heartbeat.get_pending_tasks()
+            if pending:
+                logger.info(f"{len(pending)} pending tasks from previous sessions")
+
+        if mn.forgetting.enabled:
+            from .memory.forgetting import ForgettingCurve
+            self.forgetting = ForgettingCurve(
+                store=self.store,
+                base_half_life_hours=mn.forgetting.base_half_life_hours,
+                access_boost_factor=mn.forgetting.access_boost_factor,
+            )
+
+        if mn.task_scope.enabled:
+            from .memory.scoped import TaskScopeClassifier
+            self.task_classifier = TaskScopeClassifier()
+
+        if mn.validation.enabled:
+            from .memory.validation import ValidationGate
+            self.validator = ValidationGate(model=self.router.local_model)
+
+        # --- Phase 5: Transcendence ---
+        if mn.predictive.enabled:
+            from .memory.predictive import PredictiveRetriever
+            self.predictor = PredictiveRetriever(
+                embeddings=self.embeddings,
+                momentum_window=mn.predictive.momentum_window,
+                momentum_weight=mn.predictive.momentum_weight,
+            )
 
         # Check model availability
         if await self.router.local_model.health_check():
             logger.info(f"Local model: {self.router.local_model.name()}")
         else:
             logger.warning(
-                f"Hermes model '{self.config.models.local.model}' not available via Ollama. "
-                f"Pull it with: ollama pull {self.config.models.local.model}"
+                f"Model '{self.config.models.local.model}' not available. "
+                f"Pull with: ollama pull {self.config.models.local.model}"
             )
         for name, cloud_model in self.router.cloud_models.items():
             if await cloud_model.health_check():
                 logger.info(f"Cloud model: {cloud_model.name()}")
             else:
-                logger.info(f"Cloud model {name}: not configured (no API key)")
+                logger.info(f"Cloud model {name}: not configured")
 
         logger.info(f"Session {self.session_id[:8]} started. Type 'exit' to quit.")
 
     def _register_builtin_tools(self):
         """Register built-in tools."""
         from .tools.builtin.memory_tools import create_memory_handlers
-
         for schema, handler in create_memory_handlers(self):
             self.tool_registry.register(schema, handler)
 
-    async def process(self, user_input: str) -> str:
-        """Process a user message through the full pipeline.
+    # --- Session Continuity (Phase 1) ---
 
-        Flow: embed → SDI context select → store → build prompt → generate → tool loop → store response
-        """
+    async def _load_session_memories(self) -> str:
+        """Load summaries from recent sessions for wake-up context."""
+        sessions = await self.store.get_recent_sessions(
+            limit=self.config.mnemosyne.session_continuity.sessions_to_load
+        )
+        if not sessions:
+            return ""
+
+        lines = ["[Previous session memories]"]
+        for s in sessions:
+            if s.get("summary"):
+                lines.append(f"[Session {s['started_at'][:10]}] {s['summary'][:300]}")
+        lines.append("[End previous sessions]")
+        return "\n".join(lines) if len(lines) > 2 else ""
+
+    async def _generate_session_summary(self) -> str:
+        """Generate a summary of the current session using the LLM."""
+        if not self.messages:
+            return ""
+        # Build a condensed transcript
+        transcript_parts = []
+        for msg in self.messages[-20:]:  # Last 10 turns
+            transcript_parts.append(f"{msg.role}: {msg.content[:200]}")
+        transcript = "\n".join(transcript_parts)
+
+        try:
+            summary_prompt = [
+                Message(role="system", content="Summarize this conversation in 2-3 sentences. Focus on key topics, decisions, and facts learned."),
+                Message(role="user", content=transcript),
+            ]
+            response = await self.router.route("summarize", summary_prompt)
+            return response.text[:500]
+        except Exception as e:
+            logger.debug(f"Could not generate session summary: {e}")
+            # Fallback: first and last messages
+            first = self.messages[0].content[:100] if self.messages else ""
+            return f"Session with {len(self.messages)//2} turns. Started with: {first}"
+
+    # --- Core Processing ---
+
+    async def process(self, user_input: str) -> str:
+        """Process a user message through the full Mnemosyne pipeline."""
+        self._turn_count += 1
+
         # 1. Embed the query
         query_embedding = self.embeddings.encode_one(user_input)
 
-        # 2. SDI context selection
+        # Phase 5: Update predictive momentum
+        if self.predictor:
+            self.predictor.update(query_embedding)
+            query_embedding = self.predictor.predict_query_embedding(query_embedding)
+
+        # 2. SDI context selection (with task-scoped weights if enabled)
+        weight_overrides = None
+        if self.task_classifier:
+            task_type = self.task_classifier.classify(user_input, self.messages)
+            weight_overrides = self.task_classifier.get_memory_filter(task_type)
+
         context_entries = await self.sdi.select_context(
             query=user_input,
             query_embedding=query_embedding,
             budget_tokens=self.config.sdi.context_budget_tokens,
+            weight_overrides=weight_overrides,
         )
         context_prompt = self.sdi.build_context_prompt(context_entries)
+        self._last_context_entry_ids = [e.id for e in context_entries if e.id > 0]
 
         # 3. Store user input in memory
         token_count = self.embeddings.estimate_tokens(user_input)
         importance = self._estimate_importance(user_input)
         await self.store.add_entry(
-            content=user_input,
-            role="user",
-            importance=importance,
-            embedding=query_embedding,
-            token_count=token_count,
-            session_id=self.session_id,
+            content=user_input, role="user", importance=importance,
+            embedding=self.embeddings.encode_one(user_input),  # Use original, not blended
+            token_count=token_count, session_id=self.session_id,
         )
 
         # 4. Build messages with context
         system_content = SYSTEM_PROMPT
+        if self._session_context:
+            system_content += f"\n\n{self._session_context}"
         if context_prompt:
             system_content += f"\n\n{context_prompt}"
 
         messages = [Message(role="system", content=system_content)]
-        # Include recent conversation turns (last 10)
         messages.extend(self.messages[-20:])
         messages.append(Message(role="user", content=user_input))
 
@@ -185,35 +345,28 @@ class EternalContextAgent:
         loop_count = 0
         while response.tool_calls and loop_count < MAX_TOOL_LOOPS:
             loop_count += 1
-            # Execute tools
             results = await self.tool_executor.execute_all(response.tool_calls)
-
-            # Add assistant message with tool calls to context
-            messages.append(Message(
-                role="assistant",
-                content=response.text,
-                tool_calls=response.tool_calls,
-            ))
-
-            # Add tool results
+            messages.append(Message(role="assistant", content=response.text, tool_calls=response.tool_calls))
             for result in results:
-                messages.append(Message(
-                    role="tool",
-                    content=result.output,
-                    name=result.tool_name,
-                ))
-
-            # Re-generate with tool results
+                messages.append(Message(role="tool", content=result.output, name=result.tool_name))
             response = await self.router.route(user_input, messages, self.tool_registry.get_schemas())
+
+        # Phase 4: Validation gate
+        if self.validator and response.text:
+            from .memory.validation import ValidationResult
+            vresult = await self.validator.validate_response(
+                response.text, context_entries, user_input
+            )
+            if not vresult.passed and self.config.mnemosyne.validation.retry_on_failure:
+                messages.append(Message(role="user", content=f"[Validation failed: {'; '.join(vresult.issues)}. Please reconsider.]"))
+                response = await self.router.route(user_input, messages, self.tool_registry.get_schemas())
 
         # 7. Store assistant response
         if response.text:
             resp_embedding = self.embeddings.encode_one(response.text)
-            resp_importance = self._estimate_importance(response.text)
             await self.store.add_entry(
-                content=response.text,
-                role="assistant",
-                importance=resp_importance,
+                content=response.text, role="assistant",
+                importance=self._estimate_importance(response.text),
                 embedding=resp_embedding,
                 token_count=self.embeddings.estimate_tokens(response.text),
                 session_id=self.session_id,
@@ -223,51 +376,176 @@ class EternalContextAgent:
         self.messages.append(Message(role="user", content=user_input))
         self.messages.append(Message(role="assistant", content=response.text))
 
-        # 9. Run consolidation if needed
+        # 9. Post-response hooks
+
+        # Phase 2: Feedback calibration
+        if self.feedback and self._last_context_entry_ids:
+            await self.feedback.calibrate(user_input, self._last_context_entry_ids)
+
+        # Phase 2: Memory extraction
+        if self.extractor and response.text:
+            await self.extractor.extract_from_turn(
+                user_input, response.text, self._turn_count,
+            )
+
+        # Phase 2: Reflection
+        if self.reflector:
+            await self.reflector.maybe_reflect(self.messages)
+
+        # Phase 1: Recency decay (periodic)
+        mn = self.config.mnemosyne
+        if mn.recency_decay.enabled and self._turn_count % mn.recency_decay.decay_interval_turns == 0:
+            await self.store.apply_recency_decay(mn.recency_decay.lambda_)
+
+        # Phase 4: Forgetting curves (periodic)
+        if self.forgetting and self._turn_count % mn.forgetting.apply_interval_turns == 0:
+            await self.forgetting.apply_forgetting()
+
+        # 10. Run consolidation
         await self.consolidator.maybe_consolidate()
 
         return response.text
 
-    def _estimate_importance(self, text: str) -> float:
-        """Heuristic importance scoring for a piece of text."""
-        score = 0.5
+    async def process_stream(self, user_input: str) -> AsyncIterator[str]:
+        """Process with streaming output. Yields tokens as they arrive."""
+        self._turn_count += 1
 
-        # Questions are important
+        # Steps 1-4 same as process()
+        query_embedding = self.embeddings.encode_one(user_input)
+        if self.predictor:
+            self.predictor.update(query_embedding)
+            query_embedding = self.predictor.predict_query_embedding(query_embedding)
+
+        weight_overrides = None
+        if self.task_classifier:
+            task_type = self.task_classifier.classify(user_input, self.messages)
+            weight_overrides = self.task_classifier.get_memory_filter(task_type)
+
+        context_entries = await self.sdi.select_context(
+            user_input, query_embedding, self.config.sdi.context_budget_tokens,
+            weight_overrides=weight_overrides,
+        )
+        context_prompt = self.sdi.build_context_prompt(context_entries)
+        self._last_context_entry_ids = [e.id for e in context_entries if e.id > 0]
+
+        token_count = self.embeddings.estimate_tokens(user_input)
+        await self.store.add_entry(
+            content=user_input, role="user",
+            importance=self._estimate_importance(user_input),
+            embedding=self.embeddings.encode_one(user_input),
+            token_count=token_count, session_id=self.session_id,
+        )
+
+        system_content = SYSTEM_PROMPT
+        if self._session_context:
+            system_content += f"\n\n{self._session_context}"
+        if context_prompt:
+            system_content += f"\n\n{context_prompt}"
+
+        messages = [Message(role="system", content=system_content)]
+        messages.extend(self.messages[-20:])
+        messages.append(Message(role="user", content=user_input))
+
+        # 5. Stream response
+        accumulated = ""
+        async for chunk in self.router.route_stream(
+            user_input, messages, self.tool_registry.get_schemas()
+        ):
+            accumulated += chunk
+            yield chunk
+
+        # 7-10. Post-stream: store, learn, consolidate
+        if accumulated:
+            resp_embedding = self.embeddings.encode_one(accumulated)
+            await self.store.add_entry(
+                content=accumulated, role="assistant",
+                importance=self._estimate_importance(accumulated),
+                embedding=resp_embedding,
+                token_count=self.embeddings.estimate_tokens(accumulated),
+                session_id=self.session_id,
+            )
+
+        self.messages.append(Message(role="user", content=user_input))
+        self.messages.append(Message(role="assistant", content=accumulated))
+
+        # Post-response hooks (same as process())
+        if self.feedback and self._last_context_entry_ids:
+            await self.feedback.calibrate(user_input, self._last_context_entry_ids)
+        if self.extractor and accumulated:
+            await self.extractor.extract_from_turn(user_input, accumulated, self._turn_count)
+        if self.reflector:
+            await self.reflector.maybe_reflect(self.messages)
+
+        mn = self.config.mnemosyne
+        if mn.recency_decay.enabled and self._turn_count % mn.recency_decay.decay_interval_turns == 0:
+            await self.store.apply_recency_decay(mn.recency_decay.lambda_)
+        if self.forgetting and self._turn_count % mn.forgetting.apply_interval_turns == 0:
+            await self.forgetting.apply_forgetting()
+        await self.consolidator.maybe_consolidate()
+
+    # --- Utility Methods ---
+
+    def _estimate_importance(self, text: str) -> float:
+        """Heuristic importance scoring."""
+        score = 0.5
         if "?" in text:
             score += 0.2
-
-        # Action words indicate task-relevant content
         action_words = {"create", "fix", "update", "delete", "implement", "build",
                         "change", "add", "remove", "deploy", "configure", "remember"}
         lower = text.lower()
         if any(w in lower for w in action_words):
             score += 0.15
-
-        # Longer content tends to be more substantive
         score += min(0.15, len(text) / 2000)
-
-        # Capitalized words suggest entities/proper nouns
         words = text.split()
         cap_ratio = sum(1 for w in words if w and w[0].isupper()) / max(len(words), 1)
         score += cap_ratio * 0.1
-
         return min(1.0, score)
 
     async def get_memory_stats(self) -> str:
-        """Return formatted memory statistics."""
         stats = await self.store.get_stats()
         return str(stats)
 
     async def get_health_report(self) -> str:
-        """Return quality health report."""
         report = await self.quality.get_report()
-        # Append routing stats
         report += f"\n\n  Router: local success rate {self.router.local_success_rate:.0%}"
         report += f"\n  Compression: {self.compressor.compression_ratio:.1f}x ratio"
+        report += f"\n  Turns this session: {self._turn_count}"
+        if self.predictor:
+            momentum = self.predictor.compute_momentum()
+            report += f"\n  Predictive momentum: {'active' if momentum is not None else 'warming up'}"
         return report
 
+    async def get_context_visualization(self, query: str = "") -> str:
+        """Show what SDI selected and why (Phase 2)."""
+        if not self._last_sdi_scores:
+            return "No context selected yet. Send a message first."
+        lines = ["SDI Context Selection:"]
+        lines.append(f"{'ID':>6} {'Tier':>4} {'Score':>6} {'Imp':>5} {'Rec':>5} {'Uniq':>5} {'Rel':>5} Content")
+        lines.append("-" * 80)
+        for sdi in self._last_sdi_scores[:15]:
+            e = sdi.entry
+            c = sdi.components
+            content = (e.content[:40] + "...") if len(e.content) > 40 else e.content
+            lines.append(
+                f"{e.id:>6} {e.tier:>4} {sdi.score:>6.3f} "
+                f"{c['importance']:>5.2f} {c['recency']:>5.2f} "
+                f"{c['uniqueness']:>5.2f} {c['relevance']:>5.2f} "
+                f"{content}"
+            )
+        return "\n".join(lines)
+
     async def shutdown(self):
-        """Clean shutdown — end session and close DB."""
-        await self.store.end_session(self.session_id)
+        """Clean shutdown — generate summary, end session, close DB."""
+        # Generate session summary for future wake-ups
+        if self.config.mnemosyne.session_continuity.enabled:
+            summary = await self._generate_session_summary()
+        else:
+            summary = None
+
+        await self.store.end_session(self.session_id, summary=summary)
         await self.store.close()
-        logger.info("Agent shut down.")
+        logger.info("Mnemosyne shut down.")
+
+
+# Backward compatibility
+EternalContextAgent = MnemosyneAgent

@@ -156,12 +156,16 @@ class MemoryStore:
         self._db: Optional[aiosqlite.Connection] = None
 
     async def initialize(self):
-        """Open database and create schema."""
+        """Open database, create schema, and run migrations."""
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self._db = await aiosqlite.connect(self.db_path)
         self._db.row_factory = aiosqlite.Row
         await self._db.executescript(SCHEMA_SQL)
         await self._db.commit()
+        # Run incremental migrations
+        from .migrations import MigrationManager
+        migrator = MigrationManager(self._db)
+        await migrator.migrate()
 
     async def close(self):
         """Close the database connection."""
@@ -334,6 +338,61 @@ class MemoryStore:
             await self.db.execute(
                 "UPDATE memory_entries SET access_count = access_count + 1 WHERE id = ?",
                 (eid,),
+            )
+        await self.db.commit()
+
+    # --- Session Continuity (Phase 1) ---
+
+    async def get_recent_sessions(self, limit: int = 5) -> list[dict]:
+        """Get last N sessions with summaries for wake-up context."""
+        rows = await self.db.execute_fetchall(
+            """SELECT id, started_at, ended_at, summary, entry_count
+               FROM sessions WHERE summary IS NOT NULL
+               ORDER BY started_at DESC LIMIT ?""",
+            (limit,),
+        )
+        return [
+            {"id": r[0], "started_at": r[1], "ended_at": r[2],
+             "summary": r[3], "entry_count": r[4]}
+            for r in rows
+        ]
+
+    async def get_session_entries(self, session_id: str, limit: int = 50) -> list[MemoryEntry]:
+        """Get entries for a specific session."""
+        from .embeddings import EmbeddingEngine
+        rows = await self.db.execute_fetchall(
+            """SELECT e.*, emb.vector FROM memory_entries e
+               LEFT JOIN embeddings emb ON e.id = emb.entry_id
+               WHERE e.session_id = ?
+               ORDER BY e.created_at ASC LIMIT ?""",
+            (session_id, limit),
+        )
+        return [self._row_to_entry(r) for r in rows]
+
+    async def apply_recency_decay(self, lambda_: float = 0.001):
+        """Apply exponential decay to recency field based on age."""
+        await self.db.execute(
+            """UPDATE memory_entries
+               SET recency = MAX(0.01, recency * EXP(
+                   -? * (julianday('now') - julianday(created_at)) * 86400
+               ))
+               WHERE tier IN (1, 2)""",
+            (lambda_,),
+        )
+        await self.db.commit()
+
+    # --- Importance Adjustment (Phase 2) ---
+
+    async def adjust_importance(self, entry_ids: list[int], delta: float):
+        """Adjust importance by delta, clamped to [0.0, 1.0]."""
+        if not entry_ids:
+            return
+        for eid in entry_ids:
+            await self.db.execute(
+                """UPDATE memory_entries
+                   SET importance = MIN(1.0, MAX(0.0, importance + ?))
+                   WHERE id = ?""",
+                (delta, eid),
             )
         await self.db.commit()
 

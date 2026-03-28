@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import AsyncIterator
 from typing import Optional
 
 from .config import ModelsConfig
@@ -165,6 +166,25 @@ class ModelRouter:
         if response.text.startswith("[Gemini error:"):
             return True
         return False
+
+    async def route_stream(
+        self,
+        query: str,
+        messages: list[Message],
+        tools: Optional[list[ToolSchema]] = None,
+    ) -> AsyncIterator[str]:
+        """Route to best model and stream the response."""
+        complexity = self.estimate_complexity(query, len(messages))
+
+        # Try local first for simple queries
+        if complexity < self.complexity_threshold and await self.local_model.health_check():
+            async for chunk in self.local_model.generate_stream(messages, tools):
+                yield chunk
+            return
+
+        # Cloud fallback (streaming not always supported — use non-streaming)
+        response = await self.route(query, messages, tools)
+        yield response.text
 
     @property
     def local_success_rate(self) -> float:
