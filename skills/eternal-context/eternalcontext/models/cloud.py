@@ -37,7 +37,8 @@ class AnthropicModel(BaseModel):
 
     async def health_check(self) -> bool:
         try:
-            return os.environ.get("ANTHROPIC_API_KEY") is not None
+            key = os.environ.get("ANTHROPIC_API_KEY", "")
+            return len(key) > 10
         except Exception:
             return False
 
@@ -47,6 +48,15 @@ class AnthropicModel(BaseModel):
         tools: Optional[list[ToolSchema]] = None,
     ) -> ModelResponse:
         start = time.perf_counter()
+
+        api_key = os.environ.get("ANTHROPIC_API_KEY")
+        if not api_key:
+            return ModelResponse(
+                text="[Anthropic error: ANTHROPIC_API_KEY not set]",
+                model=self.name(),
+                latency_ms=0,
+            )
+
         client = self._get_client()
 
         # Separate system message from conversation
@@ -155,10 +165,9 @@ class GeminiModel(BaseModel):
 
     async def health_check(self) -> bool:
         try:
-            return (
-                os.environ.get("GOOGLE_API_KEY") is not None
-                or os.environ.get("GEMINI_API_KEY") is not None
-            )
+            gkey = os.environ.get("GOOGLE_API_KEY", "")
+            gemkey = os.environ.get("GEMINI_API_KEY", "")
+            return len(gkey) > 10 or len(gemkey) > 10
         except Exception:
             return False
 

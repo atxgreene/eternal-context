@@ -140,8 +140,19 @@ class ModelRouter:
             logger.warning("All cloud providers failed, falling back to local")
             return await self.local_model.generate(messages, tools)
 
+        # Build helpful error message
+        hints = []
+        if not await self.local_model.health_check():
+            hints.append(f"  - Ollama: pull the model with `ollama pull {self.config.local.model}`")
+        for name in self.config.routing.fallback_chain:
+            model = self.cloud_models.get(name)
+            if model and not await model.health_check():
+                env_var = "ANTHROPIC_API_KEY" if name == "anthropic" else "GOOGLE_API_KEY"
+                hints.append(f"  - {name}: set {env_var} environment variable")
+        hint_text = "\n".join(hints) if hints else "  (unknown issue)"
+
         return ModelResponse(
-            text="[Error: No available model providers. Check Ollama and API keys.]",
+            text=f"[Error: No available model providers]\nFix one of:\n{hint_text}",
             model="none",
         )
 
