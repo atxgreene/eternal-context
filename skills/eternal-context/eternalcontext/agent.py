@@ -88,6 +88,9 @@ class MnemosyneAgent:
         self.task_classifier = None  # TaskScopeClassifier
         self.validator = None     # ValidationGate
 
+        # Skill auto-learning
+        self.skill_learner = None  # SkillLearner
+
         # Phase 5: Transcendence subsystems
         self.predictor = None  # PredictiveRetriever
 
@@ -224,6 +227,10 @@ class MnemosyneAgent:
                 if discovered:
                     logger.info(f"Auto-discovered {len(discovered)} skills as tools")
 
+        # Skill auto-learning
+        from .memory.skill_learner import SkillLearner
+        self.skill_learner = SkillLearner(store=self.store)
+
         # --- Phase 4: Persistence ---
         if mn.heartbeat.enabled:
             from .heartbeat import HeartbeatManager
@@ -278,6 +285,11 @@ class MnemosyneAgent:
         from .tools.builtin.memory_tools import create_memory_handlers
         for schema, handler in create_memory_handlers(self):
             self.tool_registry.register(schema, handler)
+
+        # Code audit tool
+        from .tools.builtin.code_audit import create_audit_handler
+        audit_schema, audit_handler = create_audit_handler()
+        self.tool_registry.register(audit_schema, audit_handler)
 
     # --- Session Continuity (Phase 1) ---
 
@@ -454,6 +466,10 @@ class MnemosyneAgent:
             reflection = await self.reflector.maybe_reflect(self.messages)
             if reflection and self.identity:
                 await self.identity.update_self_from_reflection(reflection)
+
+        # Skill auto-learning
+        if self.skill_learner and response.text:
+            self.skill_learner.record_interaction(user_input, response.text)
 
         # Phase 1: Recency decay (periodic)
         mn = self.config.mnemosyne
