@@ -251,6 +251,37 @@ async def async_main(config_path: str | None = None):
                 print(theme.success(f"Exported to {path}: {stats}\n"))
                 continue
 
+            if cmd == "traces" or cmd == "trace":
+                if agent.tracer:
+                    summary = await agent.tracer.get_session_summary()
+                    print(f"\n  {theme.OWL_SMALL} {theme.CYAN}Decision Traces{theme.RESET}")
+                    print(f"  {theme.DIM}{'-' * 40}{theme.RESET}")
+                    print(f"  Events: {summary.get('events', 0)}")
+                    print(f"  Turns traced: {summary.get('turns', 0)}")
+                    total_ms = summary.get('total_duration_ms', 0)
+                    print(f"  Total processing: {total_ms:.0f}ms")
+                    if summary.get('phases'):
+                        print(f"\n  Phase breakdown:")
+                        for phase, info in summary['phases'].items():
+                            print(f"    {phase}: {info['count']} events, {info['total_ms']:.0f}ms")
+                    print()
+                else:
+                    print(theme.info("Decision tracing not initialized.\n"))
+                continue
+
+            if cmd.startswith("replay"):
+                parts = cmd.split(maxsplit=1)
+                if len(parts) < 2 or not parts[1].isdigit():
+                    print(theme.info("Usage: replay <turn_number>\n"))
+                    continue
+                turn = int(parts[1])
+                if agent.tracer:
+                    replay = await agent.tracer.replay_turn(turn)
+                    print(f"\n{replay}\n")
+                else:
+                    print(theme.info("Decision tracing not initialized.\n"))
+                continue
+
             # --- Process user input ---
             try:
                 if streaming:

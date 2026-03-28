@@ -21,6 +21,7 @@ from .models.base import BaseModel, Message, ModelResponse, ToolSchema
 from .identity import IdentityManager
 from .router import ModelRouter
 from .safety import SafetyGuard, SafetyConfig, SafetyLevel
+from .traces import DecisionTracer
 from .tools.executor import ToolExecutor
 from .tools.registry import ToolRegistry
 
@@ -70,9 +71,10 @@ class MnemosyneAgent:
         self.tool_registry = ToolRegistry()
         self.tool_executor: Optional[ToolExecutor] = None
 
-        # Identity and Safety
+        # Identity, Safety, and Traces
         self.identity: Optional[IdentityManager] = None
         self.safety: Optional[SafetyGuard] = None
+        self.tracer: Optional[DecisionTracer] = None
 
         # Phase 2: Learning subsystems (initialized in initialize())
         self.reflector = None  # ReflectionEngine
@@ -161,6 +163,10 @@ class MnemosyneAgent:
         self.safety = SafetyGuard(self.store, safety_config)
         await self.safety.initialize()
         logger.info(f"Safety: {safety_level.value} mode")
+
+        # Decision trace layer
+        self.tracer = DecisionTracer(self.store, self.session_id)
+        await self.tracer.initialize()
 
         # Plugin system
         from .plugins import PluginManager
@@ -384,30 +390,67 @@ class MnemosyneAgent:
     # --- Core Processing ---
 
     async def process(self, user_input: str) -> str:
-        """Process a user message through the full Mnemosyne pipeline."""
+        """Process a user message through the full Mnemosyne pipeline.
+
+        Every decision is recorded as an immutable trace event.
+        """
         self._turn_count += 1
+        trace = self.tracer.begin_turn(self._turn_count) if self.tracer else None
+
+        # --- INPUT PHASE ---
+        if trace:
+            trace.start_phase()
+            trace.record("input", "user_message", {
+                "length": len(user_input),
+                "tokens_est": len(user_input) // 4,
+                "turn": self._turn_count,
+            })
 
         # Safety: check input
         if self.safety:
             self.safety.reset_turn_counter()
+            if trace:
+                trace.start_phase()
             safety_check = await self.safety.check_input(user_input)
+            if trace:
+                trace.record("safety_check", "safety_result", {
+                    "passed": safety_check.passed,
+                    "blocked": safety_check.blocked,
+                    "risk_level": safety_check.risk_level,
+                    "issues": safety_check.issues,
+                })
             if safety_check.blocked:
+                if trace:
+                    await trace.commit()
                 return f"[Safety] Input blocked: {'; '.join(safety_check.issues)}"
             if safety_check.sanitized_content:
                 user_input = safety_check.sanitized_content
 
         # 1. Embed the query
+        if trace:
+            trace.start_phase()
         query_embedding = self.embeddings.encode_one(user_input)
 
         # Phase 5: Update predictive momentum
+        has_momentum = False
         if self.predictor:
             self.predictor.update(query_embedding)
             query_embedding = self.predictor.predict_query_embedding(query_embedding)
+            has_momentum = self.predictor.compute_momentum() is not None
+        if trace:
+            trace.record("embedding", "query_embedded", {
+                "dimension": len(query_embedding),
+                "predictive_momentum": has_momentum,
+            })
 
         # 2. SDI context selection (with task-scoped weights if enabled)
+        if trace:
+            trace.start_phase()
         weight_overrides = None
+        task_type_name = "general"
         if self.task_classifier:
             task_type = self.task_classifier.classify(user_input, self.messages)
+            task_type_name = task_type.value
             weight_overrides = self.task_classifier.get_memory_filter(task_type)
 
         context_entries = await self.sdi.select_context(
@@ -419,38 +462,88 @@ class MnemosyneAgent:
         context_prompt = self.sdi.build_context_prompt(context_entries)
         self._last_context_entry_ids = [e.id for e in context_entries if e.id > 0]
 
+        if trace:
+            trace.record("context_selection", "sdi_scores", {
+                "task_type": task_type_name,
+                "weight_overrides": weight_overrides,
+                "entries_selected": len(context_entries),
+                "total_tokens": sum(e.token_count for e in context_entries),
+                "entries": [
+                    {
+                        "id": e.id, "tier": e.tier,
+                        "importance": round(e.importance, 3),
+                        "relevance": round(getattr(e, 'relevance', 0), 3),
+                        "content": e.content[:60],
+                    }
+                    for e in context_entries[:10]
+                ],
+            })
+
         # 3. Store user input in memory
         token_count = self.embeddings.estimate_tokens(user_input)
         importance = self._estimate_importance(user_input)
         await self.store.add_entry(
             content=user_input, role="user", importance=importance,
-            embedding=self.embeddings.encode_one(user_input),  # Use original, not blended
+            embedding=self.embeddings.encode_one(user_input),
             token_count=token_count, session_id=self.session_id,
         )
 
         # 4. Build messages with context + identity
+        if trace:
+            trace.start_phase()
         system_content = SYSTEM_PROMPT
+        identity_injected = False
         if self.identity:
             identity_ctx = self.identity.build_identity_context()
             if identity_ctx:
                 system_content += f"\n\n{identity_ctx}"
+                identity_injected = True
         if self._session_context:
             system_content += f"\n\n{self._session_context}"
         if context_prompt:
             system_content += f"\n\n{context_prompt}"
+
+        if trace and identity_injected:
+            trace.record("identity", "identity_context", {
+                "user_name": self.identity.user.name if self.identity else "",
+                "user_role": self.identity.user.role if self.identity else "",
+                "projects": self.identity.user.projects[:3] if self.identity else [],
+            })
 
         messages = [Message(role="system", content=system_content)]
         messages.extend(self.messages[-20:])
         messages.append(Message(role="user", content=user_input))
 
         # 5. Route to best model
+        if trace:
+            trace.start_phase()
+        complexity = self.router.estimate_complexity(user_input, len(messages))
         response = await self.router.route(user_input, messages, self.tool_registry.get_schemas())
+        if trace:
+            trace.record("routing", "model_selected", {
+                "model": response.model,
+                "complexity": round(complexity, 3),
+                "threshold": self.router.complexity_threshold,
+                "reason": "local" if complexity < self.router.complexity_threshold else "cloud_fallback",
+                "latency_ms": round(response.latency_ms, 1),
+                "tokens_used": response.usage.total,
+            })
 
         # 6. Tool call loop
         loop_count = 0
         while response.tool_calls and loop_count < MAX_TOOL_LOOPS:
             loop_count += 1
+            if trace:
+                trace.start_phase()
             results = await self.tool_executor.execute_all(response.tool_calls)
+            for tc, result in zip(response.tool_calls, results):
+                if trace:
+                    trace.record("tool_call", "tool_executed", {
+                        "tool": tc.name,
+                        "args_keys": list(tc.arguments.keys()),
+                        "success": result.success,
+                        "result": result.output[:200],
+                    })
             messages.append(Message(role="assistant", content=response.text, tool_calls=response.tool_calls))
             for result in results:
                 messages.append(Message(role="tool", content=result.output, name=result.tool_name))
@@ -458,15 +551,30 @@ class MnemosyneAgent:
 
         # Phase 4: Validation gate
         if self.validator and response.text:
+            if trace:
+                trace.start_phase()
             from .memory.validation import ValidationResult
             vresult = await self.validator.validate_response(
                 response.text, context_entries, user_input
             )
+            if trace:
+                trace.record("validation", "validation_result", {
+                    "passed": vresult.passed,
+                    "spec_compliant": vresult.spec_compliant,
+                    "judgment_score": round(vresult.judgment_score, 3),
+                    "issues": vresult.issues,
+                })
             if not vresult.passed and self.config.mnemosyne.validation.retry_on_failure:
                 messages.append(Message(role="user", content=f"[Validation failed: {'; '.join(vresult.issues)}. Please reconsider.]"))
                 response = await self.router.route(user_input, messages, self.tool_registry.get_schemas())
 
-        # 7. Store assistant response
+        # 7. Store assistant response and record output trace
+        if trace:
+            trace.record("output", "response_generated", {
+                "length": len(response.text) if response.text else 0,
+                "model": response.model,
+                "tool_calls_made": loop_count,
+            })
         if response.text:
             resp_embedding = self.embeddings.encode_one(response.text)
             await self.store.add_entry(
@@ -533,11 +641,22 @@ class MnemosyneAgent:
         # 10. Run consolidation
         await self.consolidator.maybe_consolidate()
 
+        # 11. Commit the decision trace (immutable)
+        if trace:
+            await trace.commit()
+
         return response.text
 
     async def process_stream(self, user_input: str) -> AsyncIterator[str]:
         """Process with streaming output. Yields tokens as they arrive."""
         self._turn_count += 1
+        trace = self.tracer.begin_turn(self._turn_count) if self.tracer else None
+
+        if trace:
+            trace.start_phase()
+            trace.record("input", "user_message", {
+                "length": len(user_input), "turn": self._turn_count, "mode": "streaming",
+            })
 
         # Safety: check input
         if self.safety:
@@ -562,12 +681,19 @@ class MnemosyneAgent:
             task_type = self.task_classifier.classify(user_input, self.messages)
             weight_overrides = self.task_classifier.get_memory_filter(task_type)
 
+        if trace:
+            trace.start_phase()
         context_entries = await self.sdi.select_context(
             user_input, query_embedding, self.config.sdi.context_budget_tokens,
             weight_overrides=weight_overrides,
         )
         context_prompt = self.sdi.build_context_prompt(context_entries)
         self._last_context_entry_ids = [e.id for e in context_entries if e.id > 0]
+        if trace:
+            trace.record("context_selection", "sdi_scores", {
+                "entries_selected": len(context_entries),
+                "total_tokens": sum(e.token_count for e in context_entries),
+            })
 
         token_count = self.embeddings.estimate_tokens(user_input)
         await self.store.add_entry(
@@ -578,6 +704,10 @@ class MnemosyneAgent:
         )
 
         system_content = SYSTEM_PROMPT
+        if self.identity:
+            identity_ctx = self.identity.build_identity_context()
+            if identity_ctx:
+                system_content += f"\n\n{identity_ctx}"
         if self._session_context:
             system_content += f"\n\n{self._session_context}"
         if context_prompt:
@@ -588,12 +718,19 @@ class MnemosyneAgent:
         messages.append(Message(role="user", content=user_input))
 
         # 5. Stream response
+        if trace:
+            trace.start_phase()
         accumulated = ""
         async for chunk in self.router.route_stream(
             user_input, messages, self.tool_registry.get_schemas()
         ):
             accumulated += chunk
             yield chunk
+        if trace:
+            trace.record("routing", "stream_complete", {
+                "response_length": len(accumulated),
+                "model": "streaming",
+            })
 
         # 7-10. Post-stream: store, learn, consolidate
         if accumulated:
@@ -630,6 +767,10 @@ class MnemosyneAgent:
         if self.forgetting and self._turn_count % mn.forgetting.apply_interval_turns == 0:
             await self.forgetting.apply_forgetting()
         await self.consolidator.maybe_consolidate()
+
+        # Commit decision trace
+        if trace:
+            await trace.commit()
 
     # --- Utility Methods ---
 
