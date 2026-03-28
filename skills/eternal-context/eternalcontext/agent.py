@@ -18,7 +18,9 @@ from .memory.retriever import MemoryRetriever
 from .memory.sdi import SDIContextBuilder, SDIScore
 from .memory.store import MemoryStore
 from .models.base import BaseModel, Message, ModelResponse, ToolSchema
+from .identity import IdentityManager
 from .router import ModelRouter
+from .safety import SafetyGuard, SafetyConfig, SafetyLevel
 from .tools.executor import ToolExecutor
 from .tools.registry import ToolRegistry
 
@@ -67,6 +69,10 @@ class MnemosyneAgent:
         # Tools
         self.tool_registry = ToolRegistry()
         self.tool_executor: Optional[ToolExecutor] = None
+
+        # Identity and Safety
+        self.identity: Optional[IdentityManager] = None
+        self.safety: Optional[SafetyGuard] = None
 
         # Phase 2: Learning subsystems (initialized in initialize())
         self.reflector = None  # ReflectionEngine
@@ -128,6 +134,30 @@ class MnemosyneAgent:
             self.tool_registry, timeout=self.config.tools.timeout_seconds
         )
         self._register_builtin_tools()
+
+        # Identity system
+        self.identity = IdentityManager(self.store, self.embeddings)
+        await self.identity.initialize()
+        user_name = getattr(self.config, '_user_name', None)
+        if user_name and not self.identity.user.name:
+            self.identity.user.name = user_name
+            await self.identity.save()
+
+        # Safety system
+        try:
+            safety_level = SafetyLevel(self.config.mnemosyne.safety.level)
+        except (ValueError, AttributeError):
+            safety_level = SafetyLevel.STANDARD
+        safety_config = SafetyConfig(
+            level=safety_level,
+            detect_injections=self.config.mnemosyne.safety.detect_injections,
+            detect_sensitive_data=self.config.mnemosyne.safety.detect_sensitive_data,
+            max_tool_calls_per_turn=self.config.mnemosyne.safety.max_tool_calls_per_turn,
+            rate_limit_per_minute=self.config.mnemosyne.safety.rate_limit_per_minute,
+        )
+        self.safety = SafetyGuard(self.store, safety_config)
+        await self.safety.initialize()
+        logger.info(f"Safety: {safety_level.value} mode")
 
         # Embedding model warm-up
         logger.info("Loading embedding model (first use may be slow)...")
@@ -295,6 +325,15 @@ class MnemosyneAgent:
         """Process a user message through the full Mnemosyne pipeline."""
         self._turn_count += 1
 
+        # Safety: check input
+        if self.safety:
+            self.safety.reset_turn_counter()
+            safety_check = await self.safety.check_input(user_input)
+            if safety_check.blocked:
+                return f"[Safety] Input blocked: {'; '.join(safety_check.issues)}"
+            if safety_check.sanitized_content:
+                user_input = safety_check.sanitized_content
+
         # 1. Embed the query
         query_embedding = self.embeddings.encode_one(user_input)
 
@@ -327,8 +366,12 @@ class MnemosyneAgent:
             token_count=token_count, session_id=self.session_id,
         )
 
-        # 4. Build messages with context
+        # 4. Build messages with context + identity
         system_content = SYSTEM_PROMPT
+        if self.identity:
+            identity_ctx = self.identity.build_identity_context()
+            if identity_ctx:
+                system_content += f"\n\n{identity_ctx}"
         if self._session_context:
             system_content += f"\n\n{self._session_context}"
         if context_prompt:
@@ -376,11 +419,29 @@ class MnemosyneAgent:
         self.messages.append(Message(role="user", content=user_input))
         self.messages.append(Message(role="assistant", content=response.text))
 
+        # Safety: check output
+        if self.safety and response.text:
+            out_check = await self.safety.check_output(response.text)
+            if out_check.sanitized_content:
+                response_text = out_check.sanitized_content
+            else:
+                response_text = response.text
+        else:
+            response_text = response.text
+
         # 9. Post-response hooks
+
+        # Identity: learn about the user from this turn
+        if self.identity and response.text:
+            await self.identity.learn_about_user(user_input, response.text)
 
         # Phase 2: Feedback calibration
         if self.feedback and self._last_context_entry_ids:
             await self.feedback.calibrate(user_input, self._last_context_entry_ids)
+            # Also update identity with sentiment
+            sentiment = self.feedback.detect_sentiment(user_input)
+            if sentiment and self.identity:
+                await self.identity.record_feedback(sentiment)
 
         # Phase 2: Memory extraction
         if self.extractor and response.text:
@@ -390,7 +451,9 @@ class MnemosyneAgent:
 
         # Phase 2: Reflection
         if self.reflector:
-            await self.reflector.maybe_reflect(self.messages)
+            reflection = await self.reflector.maybe_reflect(self.messages)
+            if reflection and self.identity:
+                await self.identity.update_self_from_reflection(reflection)
 
         # Phase 1: Recency decay (periodic)
         mn = self.config.mnemosyne
@@ -409,6 +472,18 @@ class MnemosyneAgent:
     async def process_stream(self, user_input: str) -> AsyncIterator[str]:
         """Process with streaming output. Yields tokens as they arrive."""
         self._turn_count += 1
+
+        # Safety: check input
+        if self.safety:
+            self.safety.reset_turn_counter()
+            safety_check = await self.safety.check_input(user_input)
+            if safety_check.blocked:
+                yield f"[Safety] Input blocked: {'; '.join(safety_check.issues)}"
+                return
+            if safety_check.issues:
+                yield f"[Safety warning: {'; '.join(safety_check.issues)}]\n"
+            if safety_check.sanitized_content:
+                user_input = safety_check.sanitized_content
 
         # Steps 1-4 same as process()
         query_embedding = self.embeddings.encode_one(user_input)
@@ -469,12 +544,19 @@ class MnemosyneAgent:
         self.messages.append(Message(role="assistant", content=accumulated))
 
         # Post-response hooks (same as process())
+        if self.identity and accumulated:
+            await self.identity.learn_about_user(user_input, accumulated)
         if self.feedback and self._last_context_entry_ids:
             await self.feedback.calibrate(user_input, self._last_context_entry_ids)
+            sentiment = self.feedback.detect_sentiment(user_input)
+            if sentiment and self.identity:
+                await self.identity.record_feedback(sentiment)
         if self.extractor and accumulated:
             await self.extractor.extract_from_turn(user_input, accumulated, self._turn_count)
         if self.reflector:
-            await self.reflector.maybe_reflect(self.messages)
+            reflection = await self.reflector.maybe_reflect(self.messages)
+            if reflection and self.identity:
+                await self.identity.update_self_from_reflection(reflection)
 
         mn = self.config.mnemosyne
         if mn.recency_decay.enabled and self._turn_count % mn.recency_decay.decay_interval_turns == 0:

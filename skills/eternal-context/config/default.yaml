@@ -128,3 +128,14 @@ mnemosyne:
   adversarial:
     enabled: true
     auto_audit_on_startup: false
+  safety:
+    level: standard              # permissive, standard, strict
+    log_all_tool_calls: true
+    detect_injections: true
+    detect_sensitive_data: true
+    require_approval_for_writes: true
+    max_tool_calls_per_turn: 10
+    rate_limit_per_minute: 30
+  identity:
+    enabled: true
+    learn_from_conversations: true

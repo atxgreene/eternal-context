@@ -223,6 +223,23 @@ class AdversarialConfig:
 
 
 @dataclass
+class SafetyMnemosyneConfig:
+    level: str = "standard"  # "permissive", "standard", "strict"
+    log_all_tool_calls: bool = True
+    detect_injections: bool = True
+    detect_sensitive_data: bool = True
+    require_approval_for_writes: bool = True
+    max_tool_calls_per_turn: int = 10
+    rate_limit_per_minute: int = 30
+
+
+@dataclass
+class IdentityConfig:
+    enabled: bool = True
+    learn_from_conversations: bool = True
+
+
+@dataclass
 class MnemosyneConfig:
     session_continuity: SessionContinuityConfig = field(default_factory=SessionContinuityConfig)
     streaming: StreamingConfig = field(default_factory=StreamingConfig)
@@ -242,6 +259,8 @@ class MnemosyneConfig:
     multimodal: MultiModalConfig = field(default_factory=MultiModalConfig)
     sharing: SharingConfig = field(default_factory=SharingConfig)
     adversarial: AdversarialConfig = field(default_factory=AdversarialConfig)
+    safety: SafetyMnemosyneConfig = field(default_factory=SafetyMnemosyneConfig)
+    identity: IdentityConfig = field(default_factory=IdentityConfig)
 
 
 @dataclass
@@ -391,6 +410,8 @@ def load_config(path: Optional[str] = None) -> Config:
             "multimodal": (MultiModalConfig, "multimodal"),
             "sharing": (SharingConfig, "sharing"),
             "adversarial": (AdversarialConfig, "adversarial"),
+            "safety": (SafetyMnemosyneConfig, "safety"),
+            "identity": (IdentityConfig, "identity"),
         }
         for key, (cls, attr) in feature_map.items():
             if key in mn:

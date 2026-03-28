@@ -69,7 +69,7 @@ async def async_main(config_path: str | None = None):
     user_name = getattr(config, '_user_name', None)
     if user_name:
         print(f"  {theme.DIM}User:{theme.RESET}      {user_name}")
-    print(f"\n  {theme.DIM}Commands: memory, health, context, tasks, audit, predict, exit{theme.RESET}\n")
+    print(f"\n  {theme.DIM}Commands: memory, health, identity, safety, context, tasks, audit, predict, exit{theme.RESET}\n")
 
     prompt = f"{theme.MAGENTA}mnem>{theme.RESET} "
 
@@ -116,6 +116,27 @@ async def async_main(config_path: str | None = None):
             if cmd == "session":
                 print(f"\n  Session: {agent.session_id}")
                 print(f"  Turns:   {agent._turn_count}\n")
+                continue
+
+            if cmd == "identity" or cmd == "whoami":
+                if agent.identity:
+                    print(f"\n  {theme.OWL_SMALL} {theme.CYAN}Identity Profile{theme.RESET}")
+                    print(f"  {theme.DIM}{'-' * 40}{theme.RESET}")
+                    print(agent.identity.get_identity_summary())
+                    print()
+                else:
+                    print(theme.info("Identity system not initialized.\n"))
+                continue
+
+            if cmd == "safety":
+                if agent.safety:
+                    print(f"\n  {theme.OWL_SMALL} {theme.CYAN}Safety Status{theme.RESET}")
+                    print(f"  {theme.DIM}{'-' * 40}{theme.RESET}")
+                    report = await agent.safety.get_safety_report()
+                    print(report)
+                    print()
+                else:
+                    print(theme.info("Safety system not initialized.\n"))
                 continue
 
             if cmd == "context":
