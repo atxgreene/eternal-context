@@ -240,6 +240,21 @@ class IdentityConfig:
 
 
 @dataclass
+class ObsidianConfig:
+    enabled: bool = True
+    vault_path: str = ""
+    sync_interval: int = 300
+    auto_export_sessions: bool = True
+    auto_export_knowledge_graph: bool = True
+    auto_export_goals: bool = True
+    auto_export_daily_notes: bool = True
+    watch_inbox: bool = True
+    import_tagged: bool = True
+    tag: str = "#mnemosyne"
+    subfolder: str = "Mnemosyne"
+
+
+@dataclass
 class MnemosyneConfig:
     session_continuity: SessionContinuityConfig = field(default_factory=SessionContinuityConfig)
     streaming: StreamingConfig = field(default_factory=StreamingConfig)
@@ -277,6 +292,7 @@ class Config:
     tools: ToolsConfig = field(default_factory=ToolsConfig)
     cli: CLIConfig = field(default_factory=CLIConfig)
     mnemosyne: MnemosyneConfig = field(default_factory=MnemosyneConfig)
+    obsidian: ObsidianConfig = field(default_factory=ObsidianConfig)
     base_dir: Path = field(default_factory=lambda: Path("."))
 
 
@@ -416,6 +432,10 @@ def load_config(path: Optional[str] = None) -> Config:
         for key, (cls, attr) in feature_map.items():
             if key in mn:
                 setattr(mc, attr, _build_dataclass(cls, mn[key]))
+
+    # Parse obsidian config
+    if "obsidian" in raw:
+        config.obsidian = _build_dataclass(ObsidianConfig, raw["obsidian"])
 
     config.base_dir = config_path.parent.parent
     return config

@@ -108,6 +108,10 @@ class MnemosyneAgent:
         # Phase 5: Transcendence subsystems
         self.predictor = None  # PredictiveRetriever
 
+        # Obsidian vault sync
+        self.obsidian_sync = None  # ObsidianSync
+        self._obsidian_watcher = None  # ObsidianWatcherPlugin
+
     async def initialize(self):
         """Initialize all subsystems."""
         logger.info("Initializing Mnemosyne agent...")
@@ -354,6 +358,10 @@ class MnemosyneAgent:
         self.tagger = AutoTagger(self.store)
         await self.tagger.initialize()
 
+        # --- Obsidian Vault Sync ---
+        if self.config.obsidian.enabled:
+            await self._init_obsidian()
+
         logger.info(f"Session {self.session_id[:8]} started. Type 'exit' to quit.")
         logger.info(f"Tools: {len(self.tool_registry.tool_names)} registered")
 
@@ -377,6 +385,97 @@ class MnemosyneAgent:
         from .tools.builtin.system_tools import create_system_handlers
         for schema, handler in create_system_handlers():
             self.tool_registry.register(schema, handler)
+
+        # Obsidian vault tools
+        from .tools.builtin.obsidian_tools import create_obsidian_handlers
+        for schema, handler in create_obsidian_handlers(self):
+            self.tool_registry.register(schema, handler)
+
+    # --- Obsidian Vault Sync ---
+
+    async def _init_obsidian(self):
+        """Initialize the Obsidian vault sync subsystem."""
+        from .obsidian_sync import ObsidianSync
+        from pathlib import Path
+
+        obs = self.config.obsidian
+        vault_path = obs.vault_path
+
+        # Auto-detect if not configured
+        if not vault_path:
+            detected = ObsidianSync.detect_vault_path()
+            if detected:
+                vault_path = str(detected)
+                logger.info(f"Auto-detected Obsidian vault: {vault_path}")
+            else:
+                logger.info("No Obsidian vault detected; sync disabled")
+                return
+
+        vp = Path(vault_path)
+        if not vp.exists():
+            logger.warning(f"Obsidian vault path does not exist: {vault_path}")
+            return
+
+        self.obsidian_sync = ObsidianSync(self, vp, subfolder=obs.subfolder)
+
+        # Register periodic sync with scheduler
+        if hasattr(self, 'scheduler') and self.scheduler and obs.sync_interval > 0:
+            self.scheduler.register(
+                "obsidian_sync",
+                lambda: self.obsidian_sync.full_sync(),
+                interval_seconds=obs.sync_interval,
+            )
+
+        # Start file watcher if enabled
+        if obs.watch_inbox or obs.import_tagged:
+            try:
+                from plugins.obsidian_watcher import ObsidianWatcherPlugin
+                self._obsidian_watcher = ObsidianWatcherPlugin()
+                started = await self._obsidian_watcher.start(
+                    sync=self.obsidian_sync,
+                    tag=obs.tag,
+                    subfolder=obs.subfolder,
+                    watch_inbox=obs.watch_inbox,
+                    import_tagged=obs.import_tagged,
+                )
+                if not started:
+                    self._obsidian_watcher = None
+            except ImportError:
+                logger.debug("watchdog not available; file watcher disabled")
+            except Exception as exc:
+                logger.warning(f"Obsidian watcher failed to start: {exc}")
+
+        logger.info(f"Obsidian sync initialized: {vault_path}")
+
+    async def _obsidian_post_session(self, summary: str):
+        """Export session summary to Obsidian if auto-export is enabled."""
+        if not self.obsidian_sync or not self.config.obsidian.auto_export_sessions:
+            return
+        try:
+            highlights = []
+            for msg in self.messages[-10:]:
+                if msg.role == "user" and len(msg.content) > 20:
+                    highlights.append(msg.content[:120])
+            await self.obsidian_sync.export_session(
+                self.session_id, summary, highlights[:5]
+            )
+        except Exception as exc:
+            logger.debug(f"Obsidian session export failed: {exc}")
+
+    async def _obsidian_export_if_enabled(self, what: str):
+        """Conditionally re-export a specific Obsidian file after an update."""
+        if not self.obsidian_sync:
+            return
+        obs = self.config.obsidian
+        try:
+            if what == "knowledge_graph" and obs.auto_export_knowledge_graph:
+                await self.obsidian_sync._export_knowledge_graph()
+            elif what == "goals" and obs.auto_export_goals:
+                await self.obsidian_sync._export_goals()
+            elif what == "daily_notes" and obs.auto_export_daily_notes:
+                await self.obsidian_sync._export_daily_note()
+        except Exception as exc:
+            logger.debug(f"Obsidian export ({what}) failed: {exc}")
 
     # --- Session Continuity (Phase 1) ---
 
@@ -685,11 +784,13 @@ class MnemosyneAgent:
             await self.knowledge_graph.extract_and_store(
                 f"{user_input} {response.text}", self._turn_count
             )
+            await self._obsidian_export_if_enabled("knowledge_graph")
 
         # Goal detection and progress tracking
         if self.goals:
             await self.goals.detect_goals(user_input)
             await self.goals.detect_progress(user_input)
+            await self._obsidian_export_if_enabled("goals")
 
         # Correction learning
         if self.corrections and response.text:
@@ -843,9 +944,11 @@ class MnemosyneAgent:
             await self.knowledge_graph.extract_and_store(
                 f"{user_input} {accumulated}", self._turn_count
             )
+            await self._obsidian_export_if_enabled("knowledge_graph")
         if self.goals:
             await self.goals.detect_goals(user_input)
             await self.goals.detect_progress(user_input)
+            await self._obsidian_export_if_enabled("goals")
         if self.corrections and accumulated:
             correction = self.corrections.detect_correction(user_input, accumulated)
             if correction:
@@ -924,6 +1027,10 @@ class MnemosyneAgent:
         if hasattr(self, 'scheduler') and self.scheduler:
             await self.scheduler.stop()
 
+        # Stop Obsidian watcher
+        if self._obsidian_watcher:
+            await self._obsidian_watcher.stop()
+
         # Update user profiles
         if hasattr(self, 'user_manager') and self.user_manager:
             for ctx in self.user_manager._cache.values():
@@ -934,6 +1041,10 @@ class MnemosyneAgent:
             summary = await self._generate_session_summary()
         else:
             summary = None
+
+        # Export session to Obsidian before closing
+        if summary:
+            await self._obsidian_post_session(summary)
 
         await self.store.end_session(self.session_id, summary=summary)
         await self.store.close()

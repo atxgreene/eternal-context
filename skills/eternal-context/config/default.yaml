@@ -139,3 +139,17 @@ mnemosyne:
   identity:
     enabled: true
     learn_from_conversations: true
+
+# --- Obsidian Vault Sync ---
+obsidian:
+  enabled: true
+  vault_path: "C:/Users/austi/.openclaw/workspace/BEN's Workshop"  # your Obsidian vault
+  sync_interval: 300                # seconds (5 min)
+  auto_export_sessions: true
+  auto_export_knowledge_graph: true
+  auto_export_goals: true
+  auto_export_daily_notes: true
+  watch_inbox: true
+  import_tagged: true
+  tag: "#mnemosyne"
+  subfolder: "Mnemosyne"

@@ -1,0 +1,141 @@
+models:
+  local:
+    provider: ollama
+    model: qwen3:8b
+    host: http://127.0.0.1:11434
+    timeout_seconds: 120
+    temperature: 0.7
+    max_tokens: 4096
+  cloud:
+    anthropic:
+      model: claude-sonnet-4-20250514
+      max_tokens: 8192
+      timeout_seconds: 180
+    gemini:
+      model: gemini-2.0-flash
+      max_tokens: 8192
+      timeout_seconds: 120
+  routing:
+    complexity_threshold: 0.6
+    max_local_retries: 1
+    fallback_chain:
+      - anthropic
+      - gemini
+
+memory:
+  database_path: ./data/memory.db
+  tier1:
+    max_tokens: 4000
+    eviction: importance_weighted
+  tier2:
+    max_tokens: 32000
+    compression_ratio: 7.6
+  tier3:
+    max_anchors: 100000
+  consolidation:
+    threshold_tokens: 2000
+    entropy_weight: 0.3
+    drift_weight: 0.3
+    retrieval_weight: 0.4
+  embeddings:
+    model: all-MiniLM-L6-v2
+    dimension: 384
+    batch_size: 32
+    cache_size: 10000
+  quality:
+    min_precision: 0.85
+    min_fidelity: 0.95
+    max_latency_ms: 10.0
+
+sdi:
+  weights:
+    importance: 0.4
+    recency: 0.2
+    uniqueness: 0.2
+    relevance: 0.2
+  context_budget_tokens: 3000
+
+tools:
+  timeout_seconds: 30
+
+cli:
+  prompt: "mnem> "
+  max_history: 1000
+
+# --- Mnemosyne Feature Toggles ---
+mnemosyne:
+  session_continuity:
+    enabled: true
+    sessions_to_load: 5
+    max_summary_tokens: 500
+  streaming:
+    enabled: true
+  recency_decay:
+    enabled: true
+    lambda_: 0.001
+    decay_interval_turns: 10
+  reflection:
+    enabled: true
+    interval_turns: 5
+    importance: 0.85
+  feedback:
+    enabled: true
+    boost_delta: 0.15
+    penalty_delta: 0.1
+  extraction:
+    enabled: true
+    use_llm: false
+  dual_retrieval:
+    enabled: true
+    bm25_weight: 0.4
+    dense_weight: 0.6
+  deduplication:
+    enabled: true
+    threshold: 0.9
+    run_on_startup: true
+  tool_discovery:
+    enabled: true
+    skills_dir: "../../skills"
+  task_scope:
+    enabled: true
+  heartbeat:
+    enabled: true
+    auto_resume: false
+  validation:
+    enabled: false
+    min_judgment_score: 0.6
+    retry_on_failure: true
+  forgetting:
+    enabled: true
+    base_half_life_hours: 24.0
+    access_boost_factor: 1.5
+    eviction_threshold: 0.1
+    apply_interval_turns: 20
+  predictive:
+    enabled: true
+    momentum_window: 3
+    momentum_weight: 0.3
+  distillation:
+    enabled: true
+    fallback_to_heuristic: true
+  multimodal:
+    enabled: false
+    clip_model: "openai/clip-vit-base-patch32"
+  sharing:
+    enabled: false
+    shared_db_path: "./data/shared_memory.db"
+    instance_id: "auto"
+  adversarial:
+    enabled: true
+    auto_audit_on_startup: false
+  safety:
+    level: standard              # permissive, standard, strict
+    log_all_tool_calls: true
+    detect_injections: true
+    detect_sensitive_data: true
+    require_approval_for_writes: true
+    max_tool_calls_per_turn: 10
+    rate_limit_per_minute: 30
+  identity:
+    enabled: true
+    learn_from_conversations: true

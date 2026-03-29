@@ -69,7 +69,7 @@ async def async_main(config_path: str | None = None):
     user_name = getattr(config, '_user_name', None)
     if user_name:
         print(f"  {theme.DIM}User:{theme.RESET}      {user_name}")
-    print(f"\n  {theme.DIM}Commands: memory, health, identity, safety, context, tools, tasks, audit, predict, users, plugins, scheduler, export, exit{theme.RESET}\n")
+    print(f"\n  {theme.DIM}Commands: memory, health, identity, safety, context, tools, tasks, audit, predict, users, plugins, scheduler, export, sync, vault, exit{theme.RESET}\n")
 
     prompt = f"{theme.MAGENTA}mnem>{theme.RESET} "
 
@@ -348,6 +348,35 @@ async def async_main(config_path: str | None = None):
                         bar = "#" * min(count, 20)
                         print(f"    {tag:12s} {bar} ({count})")
                     print()
+                continue
+
+            if cmd == "sync":
+                if agent.obsidian_sync:
+                    print(theme.info("Running Obsidian sync..."))
+                    result = await agent.obsidian_sync.full_sync()
+                    print(theme.success(f"Sync complete: {result}\n"))
+                else:
+                    print(theme.info("Obsidian sync not enabled. Set obsidian.enabled=true and configure vault_path.\n"))
+                continue
+
+            if cmd == "vault":
+                if agent.obsidian_sync:
+                    status = await agent.obsidian_sync.get_status()
+                    print(f"\n  {theme.OWL_SMALL} {theme.CYAN}Obsidian Vault{theme.RESET}")
+                    print(f"  {theme.DIM}{'-' * 40}{theme.RESET}")
+                    print(f"  Path:           {status['vault_path']}")
+                    print(f"  Mnemosyne root: {status['mnemosyne_root']}")
+                    print(f"  Last sync:      {status['last_sync']}")
+                    print(f"  Exported files: {status['exported_files']}")
+                    print(f"  Inbox pending:  {status['inbox_pending']}")
+                    print(f"  Total imported: {status['imported_total']}")
+                    if agent._obsidian_watcher and agent._obsidian_watcher.is_running:
+                        print(f"  Watcher:        {theme.GREEN}active{theme.RESET}")
+                    else:
+                        print(f"  Watcher:        {theme.DIM}inactive{theme.RESET}")
+                    print()
+                else:
+                    print(theme.info("Obsidian sync not enabled.\n"))
                 continue
 
             # --- Process user input ---
