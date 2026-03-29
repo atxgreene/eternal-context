@@ -1,7 +1,7 @@
 models:
   local:
     provider: ollama
-    model: hermes3:8b
+    model: qwen3:8b
     host: http://127.0.0.1:11434
     timeout_seconds: 120
     temperature: 0.7
